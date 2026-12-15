@@ -1,7 +1,6 @@
 package app.termora.terminal
 
 import org.slf4j.LoggerFactory
-import kotlin.math.abs
 import kotlin.reflect.cast
 import kotlin.time.measureTime
 
@@ -109,20 +108,18 @@ open class DocumentImpl(private val terminal: Terminal) : Document {
 
 
     override fun newline() {
-        terminal.getCursorModel().move(CursorMove.Down)
-        if (terminal.getTerminalModel().getData(DataKey.AutoNewline, false)) {
-            terminal.getCursorModel().move(CursorMove.RowHome)
-        }
-
+        // 与 xterm 一致：仅当光标正好位于滚动区域底行时才滚动区域；
+        // 位于区域外（上方或下方）时只下移一行，且不越过屏幕最后一行
+        val cursorModel = terminal.getCursorModel()
         val scrollingRegion = terminalModel.getScrollingRegion()
-        val caret = terminal.getCursorModel().getPosition()
-        if (caret.y > scrollingRegion.bottom) {
-            for (i in 0 until abs(caret.y - scrollingRegion.bottom)) {
-                scroll(TerminalMouseButton.ScrollDown)
-            }
-            terminal.getCursorModel().move(row = scrollingRegion.bottom, col = caret.x)
-        } else if (caret.y < scrollingRegion.top) {
-            terminal.getCursorModel().move(row = scrollingRegion.top, col = caret.x)
+        val caret = cursorModel.getPosition()
+        if (caret.y == scrollingRegion.bottom) {
+            scroll(TerminalMouseButton.ScrollDown)
+        } else if (caret.y < terminalModel.getRows()) {
+            cursorModel.move(CursorMove.Down)
+        }
+        if (terminal.getTerminalModel().getData(DataKey.AutoNewline, false)) {
+            cursorModel.move(CursorMove.RowHome)
         }
 
         if (terminal.getScrollingModel().isStick()) {
@@ -140,7 +137,10 @@ open class DocumentImpl(private val terminal: Terminal) : Document {
             return
         }
 
-        measureTime { terminalBuffer.resize(oldSize, newSize) }.let {
+        measureTime {
+            terminalBuffer.resize(oldSize, newSize)
+            screenBuffer.resize(oldSize, newSize)
+        }.let {
             if (log.isDebugEnabled) {
                 log.debug("resize(${getLineCount()}): ${it.inWholeMilliseconds}ms")
             }

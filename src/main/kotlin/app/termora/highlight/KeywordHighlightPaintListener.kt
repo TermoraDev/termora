@@ -7,17 +7,36 @@ import app.termora.account.AccountManager
 import app.termora.database.DataType
 import app.termora.database.DatabaseChangedExtension
 import app.termora.plugin.internal.extension.DynamicExtensionHandler
-import app.termora.terminal.*
 import app.termora.terminal.panel.TerminalDisplay
 import app.termora.terminal.panel.TerminalPaintListener
 import app.termora.terminal.panel.TerminalPanel
 import org.slf4j.LoggerFactory
 import java.awt.Graphics
+import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.random.Random
+import app.termora.terminal.Terminal
+import app.termora.terminal.Position
+import app.termora.terminal.Document
+import app.termora.terminal.TerminalLine
+import app.termora.terminal.TextStyle
+import app.termora.terminal.HighlighterRange
+import app.termora.terminal.TagHighlighter
+import app.termora.terminal.MarkupModel
+import app.termora.terminal.MarkupModelImpl
+import app.termora.terminal.FindKind
+import app.termora.terminal.CharArraySubstr
+import app.termora.terminal.SubstrFinder
+import app.termora.terminal.isNull
+import app.termora.terminal.isSoftHyphen
+import app.termora.terminal.isComplexCell
+import app.termora.terminal.isAlternateScreenBuffer
 
-internal class KeywordHighlightPaintListener private constructor() : TerminalPaintListener, Disposable {
+internal class KeywordHighlightPaintListener private constructor(
+    private val highlightsLoader: (() -> List<KeywordHighlight>)? = null,
+) : TerminalPaintListener, Disposable {
 
     companion object {
         fun getInstance(): KeywordHighlightPaintListener {
@@ -25,49 +44,178 @@ internal class KeywordHighlightPaintListener private constructor() : TerminalPai
                 .getOrCreate(KeywordHighlightPaintListener::class) { KeywordHighlightPaintListener() }
         }
 
+        internal fun createForTest(highlightsLoader: () -> List<KeywordHighlight>): KeywordHighlightPaintListener {
+            return KeywordHighlightPaintListener(highlightsLoader)
+        }
+
         private val tag = Random.nextInt()
         private val log = LoggerFactory.getLogger(KeywordHighlightPaintListener::class.java)
     }
 
+    private class CompiledRule(
+        val highlight: KeywordHighlight,
+        val regex: Regex?,
+        val substr: CharArraySubstr?,
+    )
+
+    private class ScanCache(
+        var rulesVersion: Long = -1L,
+        var setId: String = "",
+        var startLine: Int = -1,
+        var endLine: Int = -1,
+        var cols: Int = -1,
+        var markupClearRevision: Long = -1L,
+        var lines: Array<TerminalLine?> = emptyArray(),
+        var versions: LongArray = LongArray(0),
+        var lineSlots: Int = 0,
+        var hasHighlighters: Boolean = false,
+    )
+
     private val keywordHighlightManager get() = KeywordHighlightManager.getInstance()
-    private val keywordHighlights = mutableListOf<KeywordHighlight>()
+    private var compiledRulesBySet: Map<String, List<CompiledRule>> = emptyMap()
+    private var rulesVersion = 0L
     private val isFirst = AtomicBoolean(true)
+    private val caches = WeakHashMap<Terminal, ScanCache>()
 
     init {
-        // 数据变更时刷新
-        DynamicExtensionHandler.getInstance().register(DatabaseChangedExtension::class.java, object :
-            DatabaseChangedExtension {
-            override fun onDataChanged(
-                id: String,
-                type: String,
-                action: DatabaseChangedExtension.Action,
-                source: DatabaseChangedExtension.Source
-            ) {
-                if (type == DataType.KeywordHighlight.name || (id.isBlank() && type.isBlank())) {
+        if (highlightsLoader == null) {
+            // 数据变更时刷新
+            DynamicExtensionHandler.getInstance().register(DatabaseChangedExtension::class.java, object :
+                DatabaseChangedExtension {
+                override fun onDataChanged(
+                    id: String,
+                    type: String,
+                    action: DatabaseChangedExtension.Action,
+                    source: DatabaseChangedExtension.Source
+                ) {
+                    if (type == DataType.KeywordHighlight.name || (id.isBlank() && type.isBlank())) {
+                        reload()
+                    }
+                }
+            }).let { Disposer.register(this, it) }
+
+
+            // 账户变更时
+            DynamicExtensionHandler.getInstance().register(AccountExtension::class.java, object :
+                AccountExtension {
+                override fun onAccountChanged(oldAccount: Account, newAccount: Account) {
                     reload()
                 }
-            }
-        }).let { Disposer.register(this, it) }
-
-
-        // 账户变更时
-        DynamicExtensionHandler.getInstance().register(AccountExtension::class.java, object :
-            AccountExtension {
-            override fun onAccountChanged(oldAccount: Account, newAccount: Account) {
-                reload()
-            }
-        }).let { Disposer.register(this, it) }
-
-    }
-
-    private fun reload() {
-        assertEventDispatchThread()
-        keywordHighlights.clear()
-        for (ownerId in AccountManager.getInstance().getOwnerIds()) {
-            keywordHighlights.addAll(keywordHighlightManager.getKeywordHighlights(ownerId))
+            }).let { Disposer.register(this, it) }
         }
     }
 
+    internal fun reload() {
+        assertEventDispatchThread()
+        val raw = if (highlightsLoader != null) {
+            highlightsLoader.invoke()
+        } else {
+            val list = mutableListOf<KeywordHighlight>()
+            for (ownerId in AccountManager.getInstance().getOwnerIds()) {
+                list.addAll(keywordHighlightManager.getKeywordHighlights(ownerId))
+            }
+            list
+        }
+
+        val grouped = HashMap<String, MutableList<CompiledRule>>()
+        for (highlight in raw) {
+            if (!highlight.enabled || highlight.type != KeywordHighlightType.Highlight) continue
+            val compiled = if (highlight.regex) {
+                val r = try {
+                    if (highlight.matchCase) highlight.keyword.toRegex()
+                    else highlight.keyword.toRegex(RegexOption.IGNORE_CASE)
+                } catch (e: Exception) {
+                    if (log.isDebugEnabled) {
+                        log.error(e.message, e)
+                    }
+                    null
+                }
+                if (r == null) continue
+                CompiledRule(highlight, regex = r, substr = null)
+            } else {
+                CompiledRule(highlight, regex = null, substr = CharArraySubstr(highlight.keyword.toCharArray()))
+            }
+            grouped.getOrPut(highlight.parentId) { mutableListOf() }.add(compiled)
+        }
+
+        compiledRulesBySet = grouped
+        rulesVersion++
+    }
+
+    private fun isCacheValid(
+        cache: ScanCache,
+        document: Document,
+        setId: String,
+        startLine: Int,
+        endLine: Int,
+        cols: Int,
+        clearRev: Long,
+    ): Boolean {
+        val len = endLine - startLine + 1
+        if (cache.rulesVersion != rulesVersion ||
+            cache.setId != setId ||
+            cache.startLine != startLine ||
+            cache.endLine != endLine ||
+            cache.cols != cols ||
+            cache.markupClearRevision != clearRev ||
+            cache.lineSlots < len
+        ) {
+            return false
+        }
+        for (k in 0 until len) {
+            val line = document.getLine(startLine + k)
+            if (cache.lines[k] !== line || cache.versions[k] != line.version) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun updateCache(
+        cache: ScanCache,
+        document: Document,
+        setId: String,
+        startLine: Int,
+        endLine: Int,
+        cols: Int,
+        clearRev: Long,
+        hasHighlighters: Boolean,
+    ) {
+        val len = endLine - startLine + 1
+        if (cache.lines.size < len) {
+            cache.lines = arrayOfNulls(len)
+            cache.versions = LongArray(len)
+        }
+        for (k in 0 until len) {
+            val line = document.getLine(startLine + k)
+            cache.lines[k] = line
+            cache.versions[k] = line.version
+        }
+        for (k in len until cache.lineSlots) {
+            cache.lines[k] = null
+        }
+        cache.rulesVersion = rulesVersion
+        cache.setId = setId
+        cache.startLine = startLine
+        cache.endLine = endLine
+        cache.cols = cols
+        cache.markupClearRevision = clearRev
+        cache.lineSlots = len
+        cache.hasHighlighters = hasHighlighters
+    }
+
+    private fun clearHighlighters(markupModel: MarkupModel, cache: ScanCache) {
+        if (cache.hasHighlighters) {
+            markupModel.removeAllHighlighters(tag)
+            cache.hasHighlighters = false
+        }
+        cache.startLine = -1
+        cache.endLine = -1
+        for (k in 0 until cache.lineSlots) {
+            cache.lines[k] = null
+        }
+        cache.lineSlots = 0
+    }
 
     override fun before(
         offset: Int,
@@ -77,52 +225,88 @@ internal class KeywordHighlightPaintListener private constructor() : TerminalPai
         terminalDisplay: TerminalDisplay,
         terminal: Terminal
     ) {
+        val cache = caches.getOrPut(terminal) { ScanCache() }
+        val markupModel = terminal.getMarkupModel()
+        val terminalModel = terminal.getTerminalModel()
 
         // 如果是全屏模式，那么不激活关键词高亮
-        if (terminal.getTerminalModel().isAlternateScreenBuffer()) {
+        if (terminalModel.isAlternateScreenBuffer()) {
+            clearHighlighters(markupModel, cache)
             return
         }
 
-        if (isFirst.get()) {
-            if (isFirst.compareAndSet(true, false)) {
-                // 立即刷新
-                reload()
-            }
+        if (isFirst.get() && isFirst.compareAndSet(true, false)) {
+            // 立即刷新
+            reload()
         }
 
         // 默认情况是：默认集
         var keywordHighlightSetId = "0"
-        val terminalModel = terminal.getTerminalModel()
         if (terminalModel.hasData(HostTerminalTab.Host)) {
             val host = terminalModel.getData(HostTerminalTab.Host)
             keywordHighlightSetId = host.options.extras["keywordHighlightSetId"] ?: keywordHighlightSetId
         }
 
         // -1 表示不使用高亮集
-        if (keywordHighlightSetId == "-1") return
+        if (keywordHighlightSetId == "-1") {
+            clearHighlighters(markupModel, cache)
+            return
+        }
 
+        val rules = compiledRulesBySet[keywordHighlightSetId]
+        if (rules.isNullOrEmpty()) {
+            clearHighlighters(markupModel, cache)
+            return
+        }
+
+        val document = terminal.getDocument()
+        val lineCount = document.getLineCount()
+        val startLine = offset + 1
+        val endLine = min(startLine + count, lineCount)
+        if (endLine < startLine || count <= 0) {
+            clearHighlighters(markupModel, cache)
+            return
+        }
+
+        val cols = terminalModel.getCols()
+        val clearRev = (markupModel as? MarkupModelImpl)?.clearRevision ?: -1L
+        if (isCacheValid(cache, document, keywordHighlightSetId, startLine, endLine, cols, clearRev)) {
+            return
+        }
+
+        if (cache.hasHighlighters) {
+            markupModel.removeAllHighlighters(tag)
+        }
+
+        var addedAny = false
         try {
-            doFind(offset, count, terminal, keywordHighlightSetId)
+            addedAny = doFind(offset, startLine, endLine, terminal, markupModel, rules)
         } catch (e: Exception) {
             if (log.isDebugEnabled) {
                 log.debug(e.message, e)
             }
         }
+
+        updateCache(cache, document, keywordHighlightSetId, startLine, endLine, cols, clearRev, addedAny)
     }
 
-    private fun doFind(offset: Int, count: Int, terminal: Terminal, keywordHighlightSetId: String) {
-        for (highlight in keywordHighlights) {
-            if (highlight.enabled.not()) continue
-            if (highlight.type != KeywordHighlightType.Highlight) continue
-            if (keywordHighlightSetId != highlight.parentId) continue
+    private fun doFind(
+        offset: Int,
+        startLine: Int,
+        endLine: Int,
+        terminal: Terminal,
+        markupModel: MarkupModel,
+        rules: List<CompiledRule>,
+    ): Boolean {
+        val document = terminal.getDocument()
+        var addedAny = false
 
-            val document = terminal.getDocument()
-            val kinds = mutableListOf<FindKind>()
+        for (rule in rules) {
+            val highlight = rule.highlight
             val iterator = object : Iterator<TerminalLine> {
-                private var index = offset + 1
-                private val maxCount = min(index + count, document.getLineCount())
+                private var index = startLine
                 override fun hasNext(): Boolean {
-                    return index <= maxCount
+                    return index <= endLine
                 }
 
                 override fun next(): TerminalLine {
@@ -130,25 +314,21 @@ internal class KeywordHighlightPaintListener private constructor() : TerminalPai
                 }
             }
 
-            if (highlight.regex) {
+            val kinds = if (rule.regex != null) {
                 try {
-                    val regex = if (highlight.matchCase)
-                        highlight.keyword.toRegex()
-                    else highlight.keyword.toRegex(RegexOption.IGNORE_CASE)
-                    RegexFinder(regex, iterator).find()
-                        .apply { kinds.addAll(this) }
+                    RegexFinder(rule.regex, iterator).find()
                 } catch (e: Exception) {
                     if (log.isDebugEnabled) {
                         log.error(e.message, e)
                     }
+                    emptyList()
                 }
             } else {
-                SubstrFinder(iterator, CharArraySubstr(highlight.keyword.toCharArray())).find(!highlight.matchCase)
-                    .apply { kinds.addAll(this) }
+                SubstrFinder(iterator, rule.substr!!).find(!highlight.matchCase)
             }
 
             for (kind in kinds) {
-                terminal.getMarkupModel().addHighlighter(
+                markupModel.addHighlighter(
                     KeywordHighlightHighlighter(
                         HighlighterRange(
                             kind.startPosition.copy(y = kind.startPosition.y + offset),
@@ -158,9 +338,11 @@ internal class KeywordHighlightPaintListener private constructor() : TerminalPai
                         keywordHighlight = highlight,
                     )
                 )
+                addedAny = true
             }
-
         }
+
+        return addedAny
     }
 
     override fun after(
@@ -171,74 +353,83 @@ internal class KeywordHighlightPaintListener private constructor() : TerminalPai
         terminalDisplay: TerminalDisplay,
         terminal: Terminal
     ) {
-        terminal.getMarkupModel().removeAllHighlighters(tag)
+        // 缓存在 before() 内按行版本和规则版本增量失效，此处不再每帧清空高亮器
     }
 
     private class RegexFinder(
         private val regex: Regex,
         private val iterator: Iterator<TerminalLine>
     ) {
-        private data class Coords(val row: Int, val col: Int)
-        private data class MatchResultWithCoords(
-            val match: String,
-            val coords: List<Coords>
-        )
+        private val flatChars = StringBuilder(256)
+        private var rowCoords = IntArray(256)
+        private var colCoords = IntArray(256)
+        private var coordCount = 0
 
-        fun find(): List<FindKind> {
+        private fun appendCoord(row: Int, col: Int) {
+            if (coordCount >= rowCoords.size) {
+                val newCap = max(rowCoords.size shl 1, coordCount + 1)
+                rowCoords = rowCoords.copyOf(newCap)
+                colCoords = colCoords.copyOf(newCap)
+            }
+            rowCoords[coordCount] = row
+            colCoords[coordCount] = col
+            coordCount++
+        }
 
-            val lines = mutableListOf<TerminalLine>()
-            val kinds = mutableListOf<FindKind>()
-
-            for ((index, line) in iterator.withIndex()) {
-
-                lines.add(line)
-                if (line.wrapped) continue
-
-                val data = mutableListOf<MutableList<Char>>()
-                for (e in lines) {
-                    data.add(mutableListOf())
-                    for (c in e.chars()) {
-                        if (c.first.isNull) break
-                        data.last().add(c.first)
-                    }
-                }
-
-                lines.clear()
-
-                val resultWithCoords = findMatchesWithCoords(data)
-                if (resultWithCoords.isEmpty()) continue
-                val offset = index - data.size + 1
-
-                for (e in resultWithCoords) {
-                    val coords = e.coords
-                    if (coords.isEmpty()) continue
+        private fun emitMatches(kinds: MutableList<FindKind>) {
+            if (flatChars.isEmpty()) return
+            for (match in regex.findAll(flatChars.toString())) {
+                val first = match.range.first
+                val last = match.range.last
+                if (first <= last && last < coordCount) {
                     kinds.add(
                         FindKind(
-                            startPosition = Position(coords.first().row + offset + 1, coords.first().col + 1),
-                            endPosition = Position(coords.last().row + offset + 1, coords.last().col + 1)
+                            startPosition = Position(rowCoords[first], colCoords[first]),
+                            endPosition = Position(rowCoords[last], colCoords[last])
                         )
                     )
                 }
             }
-
-            return kinds
         }
 
-        private fun findMatchesWithCoords(data: List<List<Char>>): List<MatchResultWithCoords> {
-            val flatChars = StringBuilder()
-            val indexMap = mutableListOf<Coords>()
+        fun find(): List<FindKind> {
+            val kinds = mutableListOf<FindKind>()
+            var relRow = 0
 
-            // 拉平成字符串，并记录每个字符的位置
-            for ((rowIndex, row) in data.withIndex()) {
-                for ((colIndex, char) in row.withIndex()) {
-                    flatChars.append(char)
-                    indexMap.add(Coords(rowIndex, colIndex))
+            while (iterator.hasNext()) {
+                val line = iterator.next()
+                val len = line.size()
+                for (j in 0 until len) {
+                    val ch = line.charAt(j)
+                    if (ch.isNull) break
+                    if (ch.isSoftHyphen) continue
+                    if (ch.isComplexCell) {
+                        val text = line.cellTextAt(j)
+                        for (k in 0 until text.length) {
+                            flatChars.append(text[k])
+                            appendCoord(relRow + 1, j + 1)
+                        }
+                    } else {
+                        flatChars.append(ch)
+                        appendCoord(relRow + 1, j + 1)
+                    }
+                }
+                relRow++
+
+                if (!line.wrapped) {
+                    emitMatches(kinds)
+                    flatChars.setLength(0)
+                    coordCount = 0
                 }
             }
 
-            return regex.findAll(flatChars.toString())
-                .map { MatchResultWithCoords(it.value, indexMap.subList(it.range.first, it.range.last + 1)) }
-                .toList()
+            if (flatChars.isNotEmpty()) {
+                emitMatches(kinds)
+                flatChars.setLength(0)
+                coordCount = 0
+            }
+
+            return kinds
         }
     }
 
@@ -255,9 +446,9 @@ internal class KeywordHighlightPaintListener private constructor() : TerminalPai
                 italic = keywordHighlight.italic,
                 underline = keywordHighlight.underline,
                 lineThrough = keywordHighlight.lineThrough,
+                fgRgb = false,
+                bgRgb = false,
             )
         }
     }
 }
-
-

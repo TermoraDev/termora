@@ -1,36 +1,63 @@
 package app.termora.terminal.panel
 
-import app.termora.ApplicationScope
 import app.termora.Disposable
 import app.termora.database.DatabaseManager
-import app.termora.terminal.*
-import kotlinx.coroutines.*
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.time.Duration.Companion.milliseconds
+import app.termora.terminal.Terminal
+import app.termora.terminal.VisualTerminal
+import app.termora.terminal.DataKey
+import app.termora.terminal.DataListener
 
-class TerminalBlink(terminal: Terminal) : Disposable {
+class TerminalBlink private constructor(
+    terminal: Terminal,
+    private val cursorBlinkEnabled: () -> Boolean,
+) : Disposable {
 
+    constructor(terminal: Terminal) : this(
+        terminal,
+        { DatabaseManager.getInstance().terminal.cursorBlink },
+    )
 
-    private var cursorBlinkJob: Job? = null
-    private val terminalSettings get() = DatabaseManager.getInstance().terminal
+    companion object {
+        @Volatile
+        private var globalBlink = true
+
+        internal fun toggleGlobalBlink() {
+            globalBlink = !globalBlink
+        }
+
+        internal fun setGlobalBlinkForTest(value: Boolean) {
+            globalBlink = value
+        }
+
+        internal fun createForTest(
+            terminal: Terminal,
+            cursorBlinkEnabled: () -> Boolean,
+        ): TerminalBlink {
+            return TerminalBlink(terminal, cursorBlinkEnabled)
+        }
+    }
+
     private val isDisposed = AtomicBoolean(false)
-    private val globalBlink get() = GlobalBlink.getInstance()
-    private val coroutineScope get() = globalBlink.coroutineScope
+
+    @Volatile
+    private var _cursorBlink = true
+
+    @Volatile
+    private var lastResetTimeNanos = System.nanoTime()
 
     /**
      * 返回 true 表示可以显示某些内容 [TextStyle.blink]
      */
-    val blink get() = globalBlink.blink
+    val blink get() = globalBlink
 
     /**
      * 这个与 [blink] 不同的是它是控制光标的
      */
-    @Volatile
-    var cursorBlink = true
-        private set
+    val cursorBlink: Boolean
+        get() = if (cursorBlinkEnabled()) _cursorBlink else true
 
     init {
-
         reset()
 
         // 如果有写入，那么显示光标 N 秒
@@ -49,71 +76,33 @@ class TerminalBlink(terminal: Terminal) : Disposable {
         })
     }
 
-
     private fun reset() {
         if (isDisposed.get()) {
             return
         }
+        _cursorBlink = true
+        lastResetTimeNanos = System.nanoTime()
+    }
 
-        cursorBlink = true
-        cursorBlinkJob?.cancel()
-        cursorBlinkJob = coroutineScope.launch {
-            while (coroutineScope.isActive) {
-
-                delay(500.milliseconds)
-
-                if (isDisposed.get()) {
-                    break
-                }
-
-                // 如果开启了光标闪烁才闪速
-                cursorBlink = if (terminalSettings.cursorBlink) {
-                    !cursorBlink
-                } else {
-                    true
-                }
-
-            }
+    internal fun tickCursorBlink(nowNanos: Long): Boolean {
+        if (isDisposed.get()) {
+            return false
         }
+        if (!cursorBlinkEnabled()) {
+            val changed = !_cursorBlink
+            _cursorBlink = true
+            return changed
+        }
+        if (nowNanos - lastResetTimeNanos < 500_000_000L) {
+            val changed = !_cursorBlink
+            _cursorBlink = true
+            return changed
+        }
+        _cursorBlink = !_cursorBlink
+        return true
     }
 
     override fun dispose() {
-        if (isDisposed.compareAndSet(false, true)) {
-            cursorBlinkJob?.cancel()
-        }
-    }
-
-
-    private class GlobalBlink : Disposable {
-
-        companion object {
-            fun getInstance(): GlobalBlink {
-                return ApplicationScope.forApplicationScope()
-                    .getOrCreate(GlobalBlink::class) { GlobalBlink() }
-            }
-        }
-
-        val coroutineScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
-
-        /**
-         * 返回 true 表示可以显示某些内容 [TextStyle.blink]
-         */
-        @Volatile
-        var blink = true
-            private set
-
-
-        init {
-            coroutineScope.launch {
-                while (coroutineScope.isActive) {
-                    delay(500)
-                    blink = !blink
-                }
-            }
-        }
-
-        override fun dispose() {
-            coroutineScope.cancel()
-        }
+        isDisposed.compareAndSet(false, true)
     }
 }

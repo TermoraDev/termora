@@ -1,8 +1,10 @@
 package app.termora.terminal
 
-
 open class MarkupModelImpl(private val terminal: Terminal) : MarkupModel {
     private val highlighters = mutableMapOf<Int, MutableList<Highlighter>>()
+
+    internal var clearRevision: Long = 0L
+        private set
 
     init {
         terminal.getTerminalModel().addDataListener(object : DataListener {
@@ -44,6 +46,7 @@ open class MarkupModelImpl(private val terminal: Terminal) : MarkupModel {
         if (tag == 0) {
             if (highlighters.isEmpty()) return
             highlighters.clear()
+            clearRevision++
         } else {
             val iterator = highlighters.entries.iterator()
             while (iterator.hasNext()) {
@@ -58,7 +61,13 @@ open class MarkupModelImpl(private val terminal: Terminal) : MarkupModel {
     }
 
     override fun removeAllHighlightersInLine(row: Int) {
-        highlighters.remove(row)
+        if (highlighters.remove(row) != null) {
+            clearRevision++
+        }
+    }
+
+    override fun getHighlightersInLine(row: Int): List<Highlighter> {
+        return highlighters[row] ?: emptyList()
     }
 
 
@@ -82,4 +91,3 @@ open class MarkupModelImpl(private val terminal: Terminal) : MarkupModel {
         return terminal
     }
 }
-

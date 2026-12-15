@@ -11,7 +11,17 @@ class EscapeSequenceProcessor(terminal: Terminal, reader: TerminalReader) : Abst
         private val log = LoggerFactory.getLogger(EscapeSequenceProcessor::class.java)
     }
 
+    // 两字符序列（ESC # / ESC SP / ESC %）的中间字符；第二个字符可能落在下一次读取中
+    private var pendingIntermediate: Char? = null
+
     override fun process(ch: Char): ProcessorState {
+        val intermediate = pendingIntermediate
+        if (intermediate != null) {
+            pendingIntermediate = null
+            processTwoCharSequence(intermediate, ch)
+            return TerminalState.READY
+        }
+
         var state = TerminalState.READY
         when (ch) {
             '[' -> {
@@ -92,11 +102,13 @@ class EscapeSequenceProcessor(terminal: Terminal, reader: TerminalReader) : Abst
 
             // Reverse Index (RI  is 0x8d).
             'M' -> {
+                val doc = terminal.getDocument()
+                doc.getCurrentTerminalLineBuffer().pendingWrap = false
                 val position = terminal.getCursorModel().getPosition()
                 val top = terminalModel.getScrollingRegion().top
                 // 如果等于顶边，页面向上滚动光标不变
                 if (position.y == top) {
-                    terminal.getDocument().scroll(TerminalMouseButton.ScrollUp)
+                    doc.scroll(TerminalMouseButton.ScrollUp)
                 } else {
                     terminal.getCursorModel().move(CursorMove.Up)
                 }
@@ -131,6 +143,13 @@ class EscapeSequenceProcessor(terminal: Terminal, reader: TerminalReader) : Abst
             // Device Control String (DCS  is 0x90).
             'P' -> {
                 state = TerminalState.DCS
+            }
+
+            // Application Program Command (APC is 0x9F), Privacy Message (PM is 0x9E), Start of String (SOS is 0x98).
+            '_',
+            '^',
+            'X' -> {
+                state = TerminalState.IGNORE_STRING
             }
 
             // Start of Guarded Area (SPA  is 0x96).
@@ -228,11 +247,13 @@ class EscapeSequenceProcessor(terminal: Terminal, reader: TerminalReader) : Abst
                         log.debug("Index (IND  is 0x84).")
                     }
                 } else {
+                    val doc = terminal.getDocument()
+                    doc.getCurrentTerminalLineBuffer().pendingWrap = false
                     val oldPosition = terminal.getCursorModel().getPosition()
                     // 超出底部滚动
                     if (oldPosition.y == terminalModel.getScrollingRegion().bottom) {
-                        terminal.getDocument().newline()
-                    } else {
+                        doc.newline()
+                    } else if (oldPosition.y < terminalModel.getRows()) {
                         terminal.getCursorModel().move(CursorMove.Down)
                     }
 
@@ -266,6 +287,7 @@ class EscapeSequenceProcessor(terminal: Terminal, reader: TerminalReader) : Abst
             // ESC E    Next Line (NEL  is 0x85).
             'E' -> {
                 val oldPosition = terminal.getCursorModel().getPosition()
+                terminal.getDocument().getCurrentTerminalLineBuffer().pendingWrap = false
                 terminal.getDocument().newline()
                 terminal.getCursorModel().move(CursorMove.RowHome)
                 val newPosition = terminal.getCursorModel().getPosition()
@@ -283,23 +305,58 @@ class EscapeSequenceProcessor(terminal: Terminal, reader: TerminalReader) : Abst
 
                 // reset style
                 terminalModel.setData(DataKey.TextStyle, TextStyle())
+                terminalModel.setData(DataKey.UnderlineColor, -1)
+                terminalModel.setData(DataKey.Hyperlink, "")
+                terminalModel.setData(DataKey.SynchronizedOutput, false)
+                terminalModel.setData(DataKey.ModifyOtherKeys, 0)
+                if (terminalModel.hasData(DataKey.KittyKeyboardStack)) {
+                    terminalModel.getData(DataKey.KittyKeyboardStack).resetAll()
+                }
+                terminalModel.setData(DataKey.KittyKeyboardFlags, 0)
+                terminalModel.getColorPalette().resetAllDynamicColors()
+                terminalModel.setData(DataKey.Progress, TerminalProgress.None)
+                if (terminalModel.hasData(DataKey.SemanticPrompts)) {
+                    terminalModel.getData(DataKey.SemanticPrompts).clear()
+                }
+                terminalModel.setData(DataKey.LastSemanticPromptMark, SemanticPromptMark.None)
 
-
-                // reset scrolling region
+                // reset scrolling region & horizontal margins
                 terminalModel.setData(DataKey.ScrollingRegion, ScrollingRegion(1, terminalModel.getRows()))
+                terminalModel.setData(DataKey.LeftRightMarginMode, false)
+                terminalModel.setData(DataKey.HorizontalMargin, HorizontalMargin(1, terminalModel.getCols()))
+                terminalModel.setData(DataKey.SixelDisplayMode, false)
+                terminalModel.setData(DataKey.SixelScrollingLeavesCursorToRight, false)
 
-
+                terminalModel.setData(DataKey.MouseMode, MouseMode.MOUSE_REPORTING_NONE)
                 terminalModel.setData(DataKey.SGRMouseMode, false)
+                terminalModel.setData(DataKey.UTF8MouseMode, false)
+                terminalModel.setData(DataKey.urxvtMouseMode, false)
+                terminalModel.setData(DataKey.AlternateScrollMode, true)
                 terminalModel.setData(DataKey.AutoNewline, false)
                 terminalModel.setData(DataKey.ReverseVideo, false)
                 terminalModel.setData(DataKey.OriginMode, false)
-                terminalModel.setData(DataKey.AutoWrapMode, false)
+                terminalModel.setData(DataKey.AutoWrapMode, true)
+                terminalModel.setData(DataKey.ShowCursor, true)
+                terminalModel.setData(DataKey.InsertMode, false)
+                terminalModel.setData(DataKey.ApplicationCursorKeys, false)
+                terminalModel.setData(DataKey.AlternateKeypad, false)
+                terminalModel.setData(DataKey.SendFocusInFocusOutEvents, false)
+                terminalModel.setData(DataKey.BracketedPasteMode, false)
+                terminalModel.setData(DataKey.ReverseWraparoundMode, false)
+                terminalModel.setData(DataKey.CursorStyle, CursorStyle.Block)
+                terminalModel.setData(DataKey.CursorStyleCode, 2)
+                terminalModel.setData(DataKey.AlternateScreenBuffer, false)
+                CursorStoreStores.reset(terminalModel)
+
+                val doc = terminal.getDocument()
+                doc.getTerminalLineBuffer().resetTransientState()
+                doc.getScreenTerminalLineBuffer().resetTransientState()
 
                 // reset caret
                 terminal.getCursorModel().move(1, 1)
 
                 // clear screen
-                terminal.getDocument().eraseInDisplay(2)
+                doc.eraseInDisplay(2)
 
                 // scroll to bottom
                 terminal.getScrollingModel().scrollTo(Int.MAX_VALUE)
@@ -346,7 +403,12 @@ class EscapeSequenceProcessor(terminal: Terminal, reader: TerminalReader) : Abst
             '#',
             ControlCharacters.SP,
             '%' -> {
-                processTwoCharSequence(ch, reader.read())
+                if (reader.isEmpty()) {
+                    pendingIntermediate = ch
+                    state = TerminalState.EscapeSequence
+                } else {
+                    processTwoCharSequence(ch, reader.read())
+                }
             }
 
             // String Terminator (ST  is 0x9c).
@@ -370,7 +432,7 @@ class EscapeSequenceProcessor(terminal: Terminal, reader: TerminalReader) : Abst
     private fun processTwoCharSequence(first: Char, second: Char) {
         if (first == '#') {
             // DEC Screen Alignment Test (DECALN), VT100.
-            if (second.digitToInt() == 8) {
+            if (second == '8') {
                 val cursorModel = terminal.getCursorModel()
                 val document = terminal.getDocument()
                 val region = terminalModel.getData(DataKey.ScrollingRegion)

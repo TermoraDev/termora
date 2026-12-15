@@ -31,6 +31,9 @@ open class TerminalModelImpl(private val terminal: Terminal) : TerminalModel {
         if (!this.hasData(DataKey.ScrollingRegion)) {
             this.setData(DataKey.ScrollingRegion, ScrollingRegion(1, this.getRows()))
         }
+        // 左右边距
+        this.setData(DataKey.LeftRightMarginMode, false)
+        this.setData(DataKey.HorizontalMargin, HorizontalMargin(1, this.getCols()))
         // 鼠标上报策略
         this.setData(DataKey.MouseMode, MouseMode.MOUSE_REPORTING_NONE)
 
@@ -47,6 +50,7 @@ open class TerminalModelImpl(private val terminal: Terminal) : TerminalModel {
                         region = ScrollingRegion(top = 1, bottom = resize.newSize.rows)
                     }
                     setData(DataKey.ScrollingRegion, region)
+                    setData(DataKey.HorizontalMargin, HorizontalMargin(1, resize.newSize.cols))
                     if (log.isDebugEnabled) {
                         log.debug("Resize ScrollingRegion. {}", region)
                     }

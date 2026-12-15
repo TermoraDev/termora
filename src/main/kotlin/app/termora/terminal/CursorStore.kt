@@ -25,5 +25,9 @@ data class CursorStore(
     /**
      * 图形字符集
      */
-    val graphicCharacterSet: GraphicCharacterSet
+    val graphicCharacterSet: GraphicCharacterSet,
+    /**
+     * 显式下划线颜色（-1 表示跟随前景色）
+     */
+    val underlineColor: Int = -1
 )

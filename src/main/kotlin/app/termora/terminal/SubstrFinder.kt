@@ -48,15 +48,40 @@ class SubstrFinder(
 
             substr.next(line)
 
-            val chars = line.chars()
+            val len = line.size()
             var x = 0
-            while (++x <= chars.size) {
-                val c = chars[x - 1]
-                if (c.first.isNull) break
-                if (c.first.isSoftHyphen) continue
-                if (!comparator.invoke(substr.at(substrIndex), c.first, ignoreCase, line, x, chars.size)) {
+            while (++x <= len) {
+                val ch = line.charAt(x - 1)
+                if (ch.isNull) break
+                if (ch.isSoftHyphen) continue
+                if (ch.isComplexCell) {
+                    val cellText = line.cellTextAt(x - 1)
+                    for (k in 0 until cellText.length) {
+                        val codeUnit = cellText[k]
+                        if (!comparator.invoke(substr.at(substrIndex), codeUnit, ignoreCase, line, x, len)) {
+                            substrIndex = 0
+                            startPosition = Position.unknown
+                            if (comparator.invoke(substr.at(0), codeUnit, ignoreCase, line, x, len)) {
+                                startPosition = Position(y, x)
+                                substrIndex = 1
+                            }
+                        } else {
+                            if (startPosition == Position.unknown) {
+                                startPosition = Position(y, x)
+                            }
+                            ++substrIndex
+                        }
+                        if (substrIndex >= substr.size()) {
+                            kinds.add(FindKind(startPosition, Position(y, x)))
+                            substrIndex = 0
+                            startPosition = Position.unknown
+                        }
+                    }
+                    continue
+                }
+                if (!comparator.invoke(substr.at(substrIndex), ch, ignoreCase, line, x, len)) {
                     // 如果当前字符和要查找的第一个字符匹配，那么回滚重新匹配
-                    if (comparator.invoke(substr.at(0), c.first, ignoreCase, line, x, chars.size)) {
+                    if (comparator.invoke(substr.at(0), ch, ignoreCase, line, x, len)) {
                         x -= substrIndex
                     }
                     substrIndex = 0

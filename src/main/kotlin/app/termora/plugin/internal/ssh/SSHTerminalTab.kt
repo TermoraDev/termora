@@ -26,6 +26,13 @@ import javax.swing.JComponent
 import javax.swing.SwingUtilities
 import kotlin.time.Duration.Companion.milliseconds
 
+/** 远端关闭和读取任务完成的顺序不固定。主动关闭标签页取消读取时不再提示断线。 */
+internal fun sshCloseAfterOutput(reader: Job, onClosed: () -> Unit) = SshFutureListener<CloseFuture> {
+    reader.invokeOnCompletion { cause ->
+        if (cause == null) onClosed()
+    }
+}
+
 class SSHTerminalTab(
     windowScope: WindowScope, host: Host,
     private val handler: SshHandler = SshHandler()
@@ -176,44 +183,33 @@ class SSHTerminalTab(
     private fun openChannel(session: ClientSession): ChannelShell {
         val channel = SshClients.openShell(host, terminalPanel.winSize(), session)
         handler.channel = channel
+        return channel
+    }
 
-        channel.addCloseFutureListener(object : SshFutureListener<CloseFuture> {
-            private val reconnectShortcut
-                get() = KeymapManager.Companion.getInstance().getActiveKeymap()
-                    .getShortcut(TabReconnectAction.Companion.RECONNECT_TAB).firstOrNull()
-            private val autoCloseTabWhenDisconnected get() = DatabaseManager.getInstance().terminal.autoCloseTabWhenDisconnected
-
-            override fun operationComplete(future: CloseFuture) {
-                coroutineScope.launch(Dispatchers.Swing) {
-                    terminal.write("\r\n\r\n${ControlCharacters.Companion.ESC}[31m")
-                    terminal.write(I18n.getString("termora.terminal.channel-disconnected"))
-                    if (reconnectShortcut is KeyShortcut) {
-                        terminal.write(
-                            I18n.getString(
-                                "termora.terminal.channel-reconnect",
-                                reconnectShortcut.toString()
-                            )
-                        )
-                    }
-                    terminal.write("\r\n")
-                    terminal.write("${ControlCharacters.Companion.ESC}[0m")
-                    terminalModel.setData(DataKey.Companion.ShowCursor, false)
-
-                    if (autoCloseTabWhenDisconnected) {
-                        terminalTabbedManager?.let { manager ->
-                            SwingUtilities.invokeLater {
-                                manager.closeTerminalTab(tab, true)
-                            }
-                        }
-                    }
-
-                    // stop
-                    stop()
+    override fun onPtyReaderStarted(reader: Job) {
+        val channel = handler.channel ?: return
+        channel.addCloseFutureListener(sshCloseAfterOutput(reader) {
+            coroutineScope.launch(Dispatchers.Swing) {
+                if (handler.channel !== channel) return@launch
+                val reconnectShortcut = KeymapManager.getInstance().getActiveKeymap()
+                    .getShortcut(TabReconnectAction.RECONNECT_TAB).firstOrNull()
+                terminal.write("\r\n\r\n${ControlCharacters.ESC}[31m")
+                terminal.write(I18n.getString("termora.terminal.channel-disconnected"))
+                if (reconnectShortcut is KeyShortcut) {
+                    terminal.write(I18n.getString("termora.terminal.channel-reconnect", reconnectShortcut.toString()))
                 }
+                terminal.write("\r\n")
+                terminal.write("${ControlCharacters.ESC}[0m")
+                terminalModel.setData(DataKey.ShowCursor, false)
+
+                if (DatabaseManager.getInstance().terminal.autoCloseTabWhenDisconnected) {
+                    terminalTabbedManager?.let { manager ->
+                        SwingUtilities.invokeLater { manager.closeTerminalTab(tab, true) }
+                    }
+                }
+                stop()
             }
         })
-
-        return channel
     }
 
     @Suppress("UNCHECKED_CAST")

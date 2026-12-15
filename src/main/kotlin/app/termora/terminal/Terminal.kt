@@ -79,3 +79,9 @@ interface Terminal {
 
 }
 
+/** 本地清屏操作同时清空回滚区并复位光标。远端 CSI 3 J 只清空回滚区。 */
+internal fun Terminal.clearScreenAndHistory() {
+    getDocument().eraseInDisplay(2)
+    getDocument().eraseInDisplay(3)
+    getCursorModel().move(1, 1)
+}

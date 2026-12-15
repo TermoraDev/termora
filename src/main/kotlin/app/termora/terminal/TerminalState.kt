@@ -36,6 +36,11 @@ internal enum class TerminalState : ProcessorState {
     DCS,
 
     /**
+     * 静默吞并 APC / PM / SOS 控制串直到 ST
+     */
+    IGNORE_STRING,
+
+    /**
      * 处理普通文本
      */
     Text,

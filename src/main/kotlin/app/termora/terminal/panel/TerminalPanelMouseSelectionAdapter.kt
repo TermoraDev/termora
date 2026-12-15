@@ -4,7 +4,6 @@ import app.termora.actions.AnActionEvent
 import app.termora.actions.TerminalCopyAction
 import app.termora.actions.TerminalPasteAction
 import app.termora.database.DatabaseManager
-import app.termora.terminal.*
 import org.apache.commons.lang3.StringUtils
 import org.jdesktop.swingx.action.ActionManager
 import org.slf4j.LoggerFactory
@@ -15,6 +14,12 @@ import java.awt.event.MouseEvent
 import java.text.BreakIterator
 import javax.swing.SwingUtilities
 import kotlin.math.abs
+import app.termora.terminal.Terminal
+import app.termora.terminal.DataKey
+import app.termora.terminal.Position
+import app.termora.terminal.mk_wcwidth
+import app.termora.terminal.MouseMode
+import app.termora.terminal.reportsMouse
 
 class TerminalPanelMouseSelectionAdapter(private val terminalPanel: TerminalPanel, private val terminal: Terminal) :
     MouseAdapter() {
@@ -24,7 +29,7 @@ class TerminalPanelMouseSelectionAdapter(private val terminalPanel: TerminalPane
         get() = terminalModel.getData(
             DataKey.MouseMode,
             MouseMode.MOUSE_REPORTING_NONE
-        ) != MouseMode.MOUSE_REPORTING_NONE
+        ).reportsMouse
     private val isSelectCopy get() = terminalModel.getData(TerminalPanel.SelectCopy, false)
     private val selectionModel get() = terminal.getSelectionModel()
     private val wordBreakIterator = BreakIterator.getWordInstance()
@@ -46,7 +51,7 @@ class TerminalPanelMouseSelectionAdapter(private val terminalPanel: TerminalPane
 
         terminalPanel.requestFocusInWindow()
 
-        if (isMouseTracking) {
+        if (isMouseTracking && !e.isShiftDown) {
             return
         }
 
@@ -135,8 +140,8 @@ class TerminalPanelMouseSelectionAdapter(private val terminalPanel: TerminalPane
     }
 
     override fun mouseDragged(e: MouseEvent) {
-        // 如果开启了鼠标追踪，那么就不支持选择功能了
-        if (isMouseTracking) {
+        // 如果开启了鼠标追踪，且未按 Shift 强制划词，那么就不支持选择功能了
+        if (isMouseTracking && !e.isShiftDown && !DragSelection.dragging) {
             return
         }
 

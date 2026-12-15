@@ -4,7 +4,6 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-
 open class ScrollingModelImpl(private val terminal: Terminal) : ScrollingModel {
 
     protected class ScrollModel(private val terminal: Terminal) {
@@ -30,6 +29,36 @@ open class ScrollingModelImpl(private val terminal: Terminal) : ScrollingModel {
      */
     private val screenModel = ScrollModel(terminal)
     private val scrollModel = ScrollModel(terminal)
+    private var batchDepth = 0
+    private var pendingScrollEvent = false
+
+    private val alternateView: ScrollingModel by lazy {
+        object : ScrollingModelImpl(terminal) {
+            override fun getScrollModel(): ScrollModel = screenModel
+
+            override fun getAlternateScreenBufferScrollingModel(): ScrollingModel = this
+
+            override fun getNonAlternateScreenBufferScrollingModel(): ScrollingModel =
+                this@ScrollingModelImpl.getNonAlternateScreenBufferScrollingModel()
+
+            override fun notifyScrollChanged(offset: Int) =
+                this@ScrollingModelImpl.notifyScrollChanged(offset)
+        }
+    }
+
+    private val nonAlternateView: ScrollingModel by lazy {
+        object : ScrollingModelImpl(terminal) {
+            override fun getScrollModel(): ScrollModel = scrollModel
+
+            override fun getAlternateScreenBufferScrollingModel(): ScrollingModel =
+                this@ScrollingModelImpl.getAlternateScreenBufferScrollingModel()
+
+            override fun getNonAlternateScreenBufferScrollingModel(): ScrollingModel = this
+
+            override fun notifyScrollChanged(offset: Int) =
+                this@ScrollingModelImpl.notifyScrollChanged(offset)
+        }
+    }
 
 
     override fun getTerminal(): Terminal {
@@ -45,35 +74,11 @@ open class ScrollingModelImpl(private val terminal: Terminal) : ScrollingModel {
     }
 
     override fun getAlternateScreenBufferScrollingModel(): ScrollingModel {
-        return object : ScrollingModelImpl(terminal) {
-            override fun getScrollModel(): ScrollModel {
-                return screenModel
-            }
-
-            override fun getAlternateScreenBufferScrollingModel(): ScrollingModel {
-                return this
-            }
-
-            override fun getNonAlternateScreenBufferScrollingModel(): ScrollingModel {
-                return this@ScrollingModelImpl.getNonAlternateScreenBufferScrollingModel()
-            }
-        }
+        return alternateView
     }
 
     override fun getNonAlternateScreenBufferScrollingModel(): ScrollingModel {
-        return object : ScrollingModelImpl(terminal) {
-            override fun getScrollModel(): ScrollModel {
-                return scrollModel
-            }
-
-            override fun getAlternateScreenBufferScrollingModel(): ScrollingModel {
-                return this@ScrollingModelImpl.getAlternateScreenBufferScrollingModel()
-            }
-
-            override fun getNonAlternateScreenBufferScrollingModel(): ScrollingModel {
-                return this
-            }
-        }
+        return nonAlternateView
     }
 
     override fun isStick(): Boolean {
@@ -86,6 +91,27 @@ open class ScrollingModelImpl(private val terminal: Terminal) : ScrollingModel {
 
     protected open fun getScrollModel(): ScrollModel {
         return if (terminal.getTerminalModel().isAlternateScreenBuffer()) screenModel else scrollModel
+    }
+
+    internal fun beginBatch() {
+        batchDepth++
+    }
+
+    internal fun endBatch() {
+        if (batchDepth <= 0) return
+        batchDepth--
+        if (batchDepth == 0 && pendingScrollEvent) {
+            pendingScrollEvent = false
+            terminal.getTerminalModel().setData(ScrollingModel.Scroll, getVerticalScrollOffset())
+        }
+    }
+
+    protected open fun notifyScrollChanged(offset: Int) {
+        if (batchDepth > 0) {
+            pendingScrollEvent = true
+        } else {
+            terminal.getTerminalModel().setData(ScrollingModel.Scroll, offset)
+        }
     }
 
     override fun scrollTo(offset: Int) {
@@ -102,7 +128,7 @@ open class ScrollingModelImpl(private val terminal: Terminal) : ScrollingModel {
         model.stick = model.offset == maxVerticalScrollOffset
 
         // 发布滚动事件
-        terminal.getTerminalModel().setData(ScrollingModel.Scroll, model.offset)
+        notifyScrollChanged(model.offset)
 
     }
 

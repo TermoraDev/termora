@@ -25,20 +25,21 @@ private fun awtMouseEvent2TerminalMouseButton(event: MouseEvent): TerminalMouseB
 
 
 private fun getModifierKeys(event: InputEvent): Int {
+    val mods = event.modifiersEx
     var modifier = 0
-    if (event.isControlDown) {
+    if ((mods and InputEvent.CTRL_DOWN_MASK) != 0) {
         modifier = modifier or TerminalEvent.CTRL_MASK
     }
-    if (event.isShiftDown) {
+    if ((mods and InputEvent.SHIFT_DOWN_MASK) != 0) {
         modifier = modifier or TerminalEvent.SHIFT_MASK
     }
-    if (event.isMetaDown) {
+    if ((mods and InputEvent.META_DOWN_MASK) != 0) {
         modifier = modifier or TerminalEvent.META_MASK
     }
-    if (event.isAltDown) {
+    if ((mods and InputEvent.ALT_DOWN_MASK) != 0) {
         modifier = modifier or TerminalEvent.ALT_MASK
     }
-    if (event.isAltGraphDown) {
+    if ((mods and InputEvent.ALT_GRAPH_DOWN_MASK) != 0) {
         modifier = modifier or TerminalEvent.ALT_GRAPH_MASK
     }
     return modifier
@@ -48,4 +49,5 @@ class AWTTerminalMouseEvent(event: MouseEvent) :
     TerminalMouseEvent(awtMouseEvent2TerminalMouseButton(event), event.clickCount, getModifierKeys(event)) {
 }
 
-class AWTTerminalKeyEvent(event: KeyEvent) : TerminalKeyEvent(event.keyCode, getModifierKeys(event))
+class AWTTerminalKeyEvent(event: KeyEvent) :
+    TerminalKeyEvent(event.keyCode, getModifierKeys(event), event.keyChar)

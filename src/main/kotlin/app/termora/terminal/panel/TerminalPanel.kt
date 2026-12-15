@@ -6,7 +6,6 @@ import app.termora.actions.DataProviderSupport
 import app.termora.actions.DataProviders
 import app.termora.database.DatabaseManager
 import app.termora.plugin.internal.ssh.SSHTerminalTab
-import app.termora.terminal.*
 import app.termora.terminal.panel.vw.*
 import com.formdev.flatlaf.FlatClientProperties
 import com.formdev.flatlaf.util.SystemInfo
@@ -33,9 +32,29 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import app.termora.terminal.Terminal
+import app.termora.terminal.DataKey
+import app.termora.terminal.Position
+import app.termora.terminal.TerminalColor
+import app.termora.terminal.CharBuffer
+import app.termora.terminal.TextStyle
+import app.termora.terminal.mk_wcwidth
+import app.termora.terminal.MouseMode
+import app.termora.terminal.reportsMouse
+import app.termora.terminal.DataListener
+import app.termora.terminal.TerminalSize
+import app.termora.terminal.ScrollingModel
+import app.termora.terminal.SoftHyphen
+import app.termora.terminal.ControlCharacters
+import app.termora.terminal.PtyInputRejected
+import app.termora.terminal.TerminalPaste
 
-
-class TerminalPanel(val tab: TerminalTab?, val terminal: Terminal, private val writer: TerminalWriter) :
+class TerminalPanel @JvmOverloads constructor(
+    val tab: TerminalTab?,
+    val terminal: Terminal,
+    private val writer: TerminalWriter,
+    private val fitTerminalToPanel: Boolean = true,
+) :
     JPanel(BorderLayout()), DataProvider, Disposable, VisualWindowManager {
 
     companion object {
@@ -170,14 +189,30 @@ class TerminalPanel(val tab: TerminalTab?, val terminal: Terminal, private val w
                 terminal.getTerminalModel().setData(Focused, false)
                 repaintImmediate()
                 hidePreview()
+                if (terminal.getTerminalModel().getData(DataKey.SendFocusInFocusOutEvents, false)) {
+                    writer.write(
+                        TerminalWriter.WriteRequest.fromReply(
+                            "${ControlCharacters.ESC}[O".toByteArray(writer.getCharset())
+                        )
+                    )
+                }
             }
 
             override fun focusGained(e: FocusEvent) {
                 terminal.getTerminalModel().setData(Focused, true)
                 repaintImmediate()
+                if (terminal.getTerminalModel().getData(DataKey.SendFocusInFocusOutEvents, false)) {
+                    writer.write(
+                        TerminalWriter.WriteRequest.fromReply(
+                            "${ControlCharacters.ESC}[I".toByteArray(writer.getCharset())
+                        )
+                    )
+                }
             }
         })
-        this.addComponentListener(TerminalPanelComponentAdapter(this, terminalDisplay, terminal, writer))
+        if (fitTerminalToPanel) {
+            this.addComponentListener(TerminalPanelComponentAdapter(this, terminalDisplay, terminal, writer))
+        }
 
         // 选中相关
         val mouseAdapter = TerminalPanelMouseSelectionAdapter(this, terminal)
@@ -192,6 +227,7 @@ class TerminalPanel(val tab: TerminalTab?, val terminal: Terminal, private val w
         // 鼠标跟踪
         val trackingAdapter = TerminalPanelMouseTrackingAdapter(this, terminal, writer)
         this.addMouseListener(trackingAdapter)
+        this.addMouseMotionListener(trackingAdapter)
         this.addMouseWheelListener(trackingAdapter)
 
         // 悬浮工具栏
@@ -202,6 +238,13 @@ class TerminalPanel(val tab: TerminalTab?, val terminal: Terminal, private val w
         // 滚动相关
         this.addMouseWheelListener(object : MouseWheelListener {
             override fun mouseWheelMoved(e: MouseWheelEvent) {
+                val mouseMode = terminal.getTerminalModel()
+                    .getData(DataKey.MouseMode, MouseMode.MOUSE_REPORTING_NONE)
+                // 应用跟踪鼠标时滚轮交给跟踪适配器发送；按住 Shift 则绕过跟踪，滚动回滚历史（与 xterm 一致）
+                if (mouseMode.reportsMouse && !e.isShiftDown) {
+                    return
+                }
+
                 if (terminal.getScrollingModel().canVerticalScroll().not()) {
                     return
                 }
@@ -211,7 +254,7 @@ class TerminalPanel(val tab: TerminalTab?, val terminal: Terminal, private val w
                 }
 
                 val unitsToScroll = e.unitsToScroll
-                if (e.isShiftDown || unitsToScroll == 0 || abs(e.preciseWheelRotation) < 0.01) {
+                if (unitsToScroll == 0 || abs(e.preciseWheelRotation) < 0.01) {
                     return
                 }
                 val value = scrollBar.value + unitsToScroll
@@ -221,14 +264,19 @@ class TerminalPanel(val tab: TerminalTab?, val terminal: Terminal, private val w
         })
 
         // 监听数据变动然后动态渲染
-        terminal.getTerminalModel().addDataListener(TerminalPanelRepaintListener(this))
+        val repaintListener = TerminalPanelRepaintListener(this)
+        Disposer.register(this, repaintListener)
+        terminal.getTerminalModel().addDataListener(repaintListener)
         terminal.getTerminalModel().addDataListener(object : DataListener {
             override fun onChanged(key: DataKey<*>, data: Any) {
                 if (key == ScrollingModel.Scroll) {
+                    val scrollingModel = terminal.getScrollingModel()
                     val rows = terminal.getTerminalModel().getRows()
-                    scrollBar.maximum = terminal.getScrollingModel().getMaxVerticalScrollOffset() + rows
-                    scrollBar.value = terminal.getScrollingModel().getVerticalScrollOffset()
-                    scrollBar.visibleAmount = rows
+                    val newMax = scrollingModel.getMaxVerticalScrollOffset() + rows
+                    val newValue = scrollingModel.getVerticalScrollOffset()
+                    if (scrollBar.maximum != newMax || scrollBar.value != newValue || scrollBar.visibleAmount != rows) {
+                        scrollBar.setValues(newValue, rows, 0, newMax)
+                    }
                 }
             }
         })
@@ -280,6 +328,27 @@ class TerminalPanel(val tab: TerminalTab?, val terminal: Terminal, private val w
         terminalDisplay.toast(text, duration)
     }
 
+    private var lastRejection: String? = null
+    private var lastRejectionTime = 0L
+
+    internal fun inputRejected(error: PtyInputRejected, tabs: List<String> = emptyList()) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater { inputRejected(error, tabs) }
+            return
+        }
+        val message = when {
+            error.pasting -> I18n.getString("termora.terminal.paste-in-progress")
+            error.oversized -> I18n.getString("termora.terminal.input-too-large")
+            tabs.isEmpty() -> I18n.getString("termora.terminal.input-busy")
+            else -> I18n.getString("termora.terminal.broadcast-busy", tabs.joinToString())
+        }
+        val now = System.nanoTime()
+        if (message == lastRejection && now - lastRejectionTime < 2_000_000_000L) return
+        lastRejection = message
+        lastRejectionTime = now
+        toast(message, 4000.milliseconds)
+    }
+
     fun hideToast() {
         terminalDisplay.hideToast()
     }
@@ -291,10 +360,31 @@ class TerminalPanel(val tab: TerminalTab?, val terminal: Terminal, private val w
         return terminalDisplay.pointToPosition(Point(point.x - padding.left, point.y - padding.top))
     }
 
+    /**
+     * XY像素点转视口 1-based 网格坐标
+     */
+    fun pointToViewportPosition(point: Point): Position {
+        return terminalDisplay.pointToViewportPosition(Point(point.x - padding.left, point.y - padding.top))
+    }
+
     fun repaintImmediate() {
         if (terminalDisplay.isShowing) {
             terminalDisplay.repaint()
             scrollBar.repaint()
+        }
+    }
+
+    internal fun tickBlink(nowNanos: Long) {
+        if (!terminalDisplay.isShowing) return
+        val model = terminal.getTerminalModel()
+        val cursorNeedsRepaint =
+            model.getData(Focused, false) &&
+                model.getData(DataKey.ShowCursor) &&
+                terminalDisplay.inputMethodData.isNoTyping &&
+                terminalBlink.tickCursorBlink(nowNanos)
+        val textNeedsRepaint = terminalDisplay.hasVisibleBlinkText()
+        if (cursorNeedsRepaint || textNeedsRepaint) {
+            terminalDisplay.repaint()
         }
     }
 
@@ -348,7 +438,7 @@ class TerminalPanel(val tab: TerminalTab?, val terminal: Terminal, private val w
         // 输入法提交
         if (committedCharacterCount > 0) {
             writer.write(
-                TerminalWriter.WriteRequest.fromBytes(
+                TerminalWriter.WriteRequest.fromKeyboard(
                     sb.toString().toByteArray(writer.getCharset())
                 )
             )
@@ -455,25 +545,12 @@ class TerminalPanel(val tab: TerminalTab?, val terminal: Terminal, private val w
      * 执行粘贴操作
      */
     fun paste(text: String) {
-        var content = text
-        if (!SystemInfo.isWindows) {
-            content = content.replace("\r\n", "\n")
+        val bracketed = terminal.getTerminalModel().getData(DataKey.BracketedPasteMode, false)
+        // 大段粘贴在后台分块发送，期间锁定本标签页输入（仅 Ctrl+C 可中止）；若被拒收，拒收提示会覆盖此提示
+        if (text.length >= TerminalPaste.STREAM_THRESHOLD) {
+            toast(I18n.getString("termora.terminal.paste-in-progress"), 3000.milliseconds)
         }
-        content = content.replace('\n', '\r')
-
-        if (terminal.getTerminalModel().getData(DataKey.BracketedPasteMode, false)) {
-            writer.write(
-                TerminalWriter.WriteRequest.fromBytes(
-                    "${ControlCharacters.ESC}[200~${content}${ControlCharacters.ESC}[201~".toByteArray(writer.getCharset())
-                )
-            )
-        } else {
-            writer.write(
-                TerminalWriter.WriteRequest.fromBytes(
-                    content.toByteArray(writer.getCharset())
-                )
-            )
-        }
+        writer.write(TerminalWriter.WriteRequest.fromPaste(text, writer.getCharset(), bracketed))
 
         terminal.getScrollingModel().scrollToRow(
             terminal.getDocument().getCurrentTerminalLineBuffer().getBufferCount()
@@ -498,10 +575,11 @@ class TerminalPanel(val tab: TerminalTab?, val terminal: Terminal, private val w
     }
 
     override fun paint(g: Graphics) {
-        background = Color(
-            terminal.getTerminalModel().getColorPalette()
-                .getColor(TerminalColor.Basic.BACKGROUND)
-        )
+        val bgRgb = terminal.getTerminalModel().getColorPalette()
+            .getColor(TerminalColor.Basic.BACKGROUND)
+        if ((background.rgb and 0xFFFFFF) != (bgRgb and 0xFFFFFF)) {
+            background = Color(bgRgb)
+        }
         super.paint(g)
     }
 

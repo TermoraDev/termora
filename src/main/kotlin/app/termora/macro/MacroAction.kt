@@ -5,6 +5,8 @@ import app.termora.AES.encodeBase64String
 import app.termora.actions.AnAction
 import app.termora.actions.AnActionEvent
 import app.termora.actions.DataProviders
+import app.termora.terminal.PtyInputRejected
+import app.termora.terminal.findQueuedConnector
 import com.formdev.flatlaf.extras.components.FlatPopupMenu
 import org.apache.commons.lang3.time.DateFormatUtils
 import org.slf4j.LoggerFactory
@@ -84,7 +86,7 @@ class MacroAction : AnAction(I18n.getString("termora.macro"), Icons.rec) {
         isRecording = false
         smallIcon = Icons.rec
 
-        val bytes = MacroPtyConnector.getRecodingByteArray()
+        val bytes = MacroRecorder.takeRecording()
         if (bytes.isEmpty()) return
 
         val macro = Macro(
@@ -106,7 +108,15 @@ class MacroAction : AnAction(I18n.getString("termora.macro"), Icons.rec) {
         macroManager.addMacro(macro.copy(sort = System.currentTimeMillis()))
 
         try {
-            tab.getPtyConnector().write(macro.macroByteArray)
+            val bytes = macro.macroByteArray
+            // 录制中回放的宏一并录入（回放绕过终端写入层，需手动记录）
+            val sent = tab.submitInput {
+                val connector = tab.getPtyConnector()
+                // 大段粘贴期间锁定用户输入，宏回放同样拒收
+                if (connector.findQueuedConnector()?.isPasting == true) throw PtyInputRejected(pasting = true)
+                connector.write(bytes)
+            }
+            if (sent) MacroRecorder.record(bytes)
         } catch (e: Exception) {
             if (log.isErrorEnabled) {
                 log.error("Unable to write macro ${macro.name}", e)

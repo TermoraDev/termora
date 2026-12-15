@@ -9,7 +9,8 @@ import java.nio.charset.StandardCharsets
 class PtyProcessConnector(val process: PtyProcess, private val charset: Charset = StandardCharsets.UTF_8) :
     StreamPtyConnector(process.inputStream, process.outputStream) {
 
-    private val reader = InputStreamReader(input)
+    // 输出须与输入（getCharset）使用同一编码，否则非 UTF-8 主机的本地/WSL/SFTP 终端会乱码
+    private val reader = InputStreamReader(input, charset)
 
     override fun read(buffer: CharArray): Int {
         return reader.read(buffer, 0, buffer.size)

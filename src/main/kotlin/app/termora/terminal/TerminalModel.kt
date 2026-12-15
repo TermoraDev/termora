@@ -28,30 +28,6 @@ interface TerminalAction {
 
 data class TerminalSize(val rows: Int, val cols: Int)
 data class TerminalResize(val oldSize: TerminalSize, val newSize: TerminalSize)
-open class TerminalKeyEvent(val keyCode: Int, modifiers: Int = 0) :
-    TerminalEvent(modifiers) {
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-
-        other as TerminalKeyEvent
-
-        if (keyCode != other.keyCode) return false
-        if (modifiers != other.modifiers) return false
-
-        return true
-    }
-
-    override fun hashCode(): Int {
-        var result = keyCode
-        result = 31 * result + modifiers
-        return result
-    }
-
-    override fun toString(): String {
-        return "keyCode: $keyCode, modifiers: $modifiers"
-    }
-}
-
 interface TerminalModel {
     companion object {
         /**
@@ -141,9 +117,29 @@ fun TerminalModel.getScrollingRegion(): ScrollingRegion {
 }
 
 /**
+ * 是否启用了左右边距模式 (DECLRMM / ?69)
+ */
+fun TerminalModel.isLeftRightMarginMode(): Boolean {
+    return getData(DataKey.LeftRightMarginMode, false)
+}
+
+/**
+ * 返回当前有效水平边距（1-based，未启用 DECLRMM 时为 1..cols）
+ */
+fun TerminalModel.getHorizontalMargin(): HorizontalMargin {
+    val cols = getCols().coerceAtLeast(1)
+    if (!isLeftRightMarginMode() || !hasData(DataKey.HorizontalMargin)) {
+        return HorizontalMargin(1, cols)
+    }
+    val raw = getData(DataKey.HorizontalMargin)
+    val left = raw.left.coerceIn(1, cols)
+    val right = raw.right.coerceIn(left, cols)
+    return if (left < right) HorizontalMargin(left, right) else HorizontalMargin(1, cols)
+}
+
+/**
  * 光标起源模式
  */
 fun TerminalModel.isOriginMode(): Boolean {
     return getData(DataKey.OriginMode, false)
 }
-

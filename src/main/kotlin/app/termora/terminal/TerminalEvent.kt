@@ -27,3 +27,31 @@ open class TerminalEvent(val modifiers: Int) {
 }
 
 class HyperlinkEvent(val url: String) : TerminalEvent(0)
+
+open class TerminalKeyEvent @JvmOverloads constructor(
+    val keyCode: Int,
+    modifiers: Int = 0,
+    val keyChar: Char = '\uFFFF',
+) :
+    TerminalEvent(modifiers) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+
+        other as TerminalKeyEvent
+
+        if (keyCode != other.keyCode) return false
+        if (modifiers != other.modifiers) return false
+
+        return true
+    }
+
+    override fun hashCode(): Int {
+        var result = keyCode
+        result = 31 * result + modifiers
+        return result
+    }
+
+    override fun toString(): String {
+        return "keyCode: $keyCode, modifiers: $modifiers"
+    }
+}

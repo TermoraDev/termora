@@ -21,12 +21,13 @@ open class VisualTerminal : Terminal {
      * 读取器
      */
     private val reader = TerminalReader()
+    private var trailingHighSurrogate: Char? = null
 
     /**
      * 处理器
      */
     @get:JvmName("get_processor")
-    private val processor by lazy { MyProcessor(this, reader) }
+    private val processor by lazy { TerminalStreamProcessor(this, reader) }
 
 
     companion object {
@@ -37,22 +38,32 @@ open class VisualTerminal : Terminal {
     }
 
     override fun write(text: String) {
-        reader.addLast(text)
-        while (reader.isNotEmpty()) {
-            try {
-                val c = reader.read()
-                getProcessor().process(c)
-            } catch (e: Exception) {
-                if (log.isWarnEnabled) {
-                    log.warn(e.message ?: e.toString(), e)
+        // Reader 可以恰好在代理对中间返回。等到下一批再把完整码点交给解析器。
+        if (text.isNotEmpty()) {
+            trailingHighSurrogate?.let { reader.addLast(it) }
+            trailingHighSurrogate = text.last().takeIf { it.isHighSurrogate() }
+            reader.addLast(if (trailingHighSurrogate == null) text else text.dropLast(1))
+        }
+        scrollingModel.beginBatch()
+        try {
+            while (reader.isNotEmpty()) {
+                try {
+                    val c = reader.read()
+                    getProcessor().process(c)
+                } catch (e: Exception) {
+                    if (log.isWarnEnabled) {
+                        log.warn(e.message ?: e.toString(), e)
+                    }
+                    continue
                 }
-                continue
             }
+        } finally {
+            scrollingModel.endBatch()
         }
         getTerminalModel().setData(Written, text)
     }
 
-    private fun getProcessor(): MyProcessor {
+    private fun getProcessor(): TerminalStreamProcessor {
         return processor
     }
 
@@ -117,14 +128,14 @@ open class VisualTerminal : Terminal {
 
 }
 
-private class MyProcessor(private val terminal: Terminal, reader: TerminalReader) {
+internal class TerminalStreamProcessor(private val terminal: Terminal, reader: TerminalReader) {
     private var state: ProcessorState = TerminalState.READY
     private val document get() = terminal.getDocument()
     private val cursorModel get() = terminal.getCursorModel()
     private val terminalModel get() = terminal.getTerminalModel()
 
     companion object {
-        private val log = LoggerFactory.getLogger(MyProcessor::class.java)
+        private val log = LoggerFactory.getLogger(TerminalStreamProcessor::class.java)
     }
 
     val processors = mutableMapOf<ProcessorState, Processor>(
@@ -133,6 +144,7 @@ private class MyProcessor(private val terminal: Terminal, reader: TerminalReader
         TerminalState.OSC to OperatingSystemCommandProcessor(terminal, reader),
         TerminalState.ESC_LPAREN to EscapeDesignateCharacterSetProcessor(terminal, reader),
         TerminalState.DCS to DeviceControlStringProcessor(terminal, reader),
+        TerminalState.IGNORE_STRING to IgnoreStringProcessor(),
         TerminalState.Text to TextProcessor(terminal, reader),
     )
 
@@ -163,7 +175,10 @@ private class MyProcessor(private val terminal: Terminal, reader: TerminalReader
             }
 
             ControlCharacters.TAB -> {
+                val cols = terminalModel.getCols()
+                val margin = terminalModel.getHorizontalMargin()
                 val position = cursorModel.getPosition()
+                val rightLimit = if (position.x <= margin.right) margin.right else cols
                 // Next tab + 1，如果当前 x = 11，那么下一个就是 16，因为在 TerminalLineBuffer#writeTerminalLineChar 的时候会 - 1 会导致错乱一位
                 val nextTab = terminal.getTabulator().nextTab(position.x - 1) + 1
                 val length = if (terminalModel.isAlternateScreenBuffer()) {
@@ -176,11 +191,12 @@ private class MyProcessor(private val terminal: Terminal, reader: TerminalReader
                 }
 
                 val x = max(position.x - 1, length)
-                if (x < nextTab) {
-                    cursorModel.move(row = position.y, col = (position.x - 1) + (nextTab - x))
+                val targetCol = if (x < nextTab) {
+                    (position.x - 1) + (nextTab - x)
                 } else {
-                    cursorModel.move(row = position.y, col = nextTab)
+                    nextTab
                 }
+                cursorModel.move(row = position.y, col = targetCol.coerceAtMost(rightLimit))
                 TerminalState.READY
             }
 
@@ -192,7 +208,16 @@ private class MyProcessor(private val terminal: Terminal, reader: TerminalReader
             }
 
             ControlCharacters.BS -> {
-                cursorModel.move(CursorMove.Left)
+                val lineBuffer = document.getCurrentTerminalLineBuffer()
+                val reverseWrap = terminalModel.getData(DataKey.ReverseWraparoundMode, false)
+                val pos = cursorModel.getPosition()
+                if (reverseWrap && lineBuffer.pendingWrap) {
+                    lineBuffer.pendingWrap = false
+                } else if (reverseWrap && pos.x == 1 && pos.y > 1 && lineBuffer.getScreenLineAt(pos.y - 2).wrapped) {
+                    cursorModel.move(row = pos.y - 1, col = terminalModel.getCols())
+                } else {
+                    cursorModel.move(CursorMove.Left)
+                }
                 TerminalState.READY
             }
 
@@ -212,7 +237,70 @@ private class MyProcessor(private val terminal: Terminal, reader: TerminalReader
                 TerminalState.READY
             }
 
-            else -> processors.getValue(TerminalState.Text).process(ch)
+            ControlCharacters.IND -> {
+                val doc = terminal.getDocument()
+                doc.getCurrentTerminalLineBuffer().pendingWrap = false
+                // IND 与 LF 规则相同（不受 LNM 影响）：区域底行滚动，其余下移但不越过屏幕底部
+                val pos = cursorModel.getPosition()
+                if (pos.y == terminalModel.getScrollingRegion().bottom) {
+                    doc.newline()
+                } else if (pos.y < terminalModel.getRows()) {
+                    cursorModel.move(CursorMove.Down)
+                }
+                TerminalState.READY
+            }
+
+            ControlCharacters.NEL -> {
+                val doc = terminal.getDocument()
+                doc.getCurrentTerminalLineBuffer().pendingWrap = false
+                doc.newline()
+                cursorModel.move(CursorMove.RowHome)
+                TerminalState.READY
+            }
+
+            ControlCharacters.HTS -> {
+                val x = cursorModel.getPosition().x
+                terminal.getTabulator().setTabStop(x - 1)
+                TerminalState.READY
+            }
+
+            ControlCharacters.RI -> {
+                val doc = terminal.getDocument()
+                doc.getCurrentTerminalLineBuffer().pendingWrap = false
+                val pos = cursorModel.getPosition()
+                if (pos.y == terminalModel.getScrollingRegion().top) {
+                    doc.scroll(TerminalMouseButton.ScrollUp)
+                } else {
+                    cursorModel.move(CursorMove.Up)
+                }
+                TerminalState.READY
+            }
+
+            ControlCharacters.SS2 -> {
+                terminalModel.getData(DataKey.GraphicCharacterSet).useOnce(Graphic.G2)
+                TerminalState.READY
+            }
+
+            ControlCharacters.SS3 -> {
+                terminalModel.getData(DataKey.GraphicCharacterSet).useOnce(Graphic.G3)
+                TerminalState.READY
+            }
+
+            ControlCharacters.DCS -> TerminalState.DCS
+            ControlCharacters.CSI -> TerminalState.CSI
+            ControlCharacters.ST -> TerminalState.READY
+            ControlCharacters.OSC -> TerminalState.OSC
+            ControlCharacters.SOS,
+            ControlCharacters.PM,
+            ControlCharacters.APC -> TerminalState.IGNORE_STRING
+
+            else -> {
+                if (ch.code in 0x80..0x9F) {
+                    TerminalState.READY
+                } else {
+                    processors.getValue(TerminalState.Text).process(ch)
+                }
+            }
         }
 
 //        log.info("{}", terminal.getDocument().getText())
@@ -222,7 +310,6 @@ private class MyProcessor(private val terminal: Terminal, reader: TerminalReader
 
 
 }
-
 
 private fun printChar(ch: Char): String {
     when (ch) {
@@ -265,10 +352,3 @@ private fun printChar(ch: Char): String {
         else -> return ch.toString()
     }
 }
-
-
-internal open class InternalEvent(open val event: TerminalEvent) : TerminalEvent(0)
-internal class InternalMouseClickedEvent(val position: Position, override val event: TerminalMouseEvent) :
-    InternalEvent(event)
-
-

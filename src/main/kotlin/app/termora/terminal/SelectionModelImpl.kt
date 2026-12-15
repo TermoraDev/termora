@@ -89,17 +89,18 @@ open class SelectionModelImpl(private val terminal: Terminal) : SelectionModel {
 
             for (lineNum in top..bottom) {
                 val line = document.getLine(lineNum)
-                val chars = line.chars()
+                val lineLen = line.size()
 
                 // 块选中要处理超出边界
                 val from = (left - 1).coerceAtLeast(0)
-                val to = right.coerceAtMost(chars.size)
+                val to = right.coerceAtMost(lineLen)
 
                 if (from < to) {
-                    val selected = chars.subList(from, to)
-                        .filter { !it.first.isNull && !it.first.isSoftHyphen }
-                        .joinToString("") { it.first.toString() }
-                    sb.append(selected)
+                    for (idx in from until to) {
+                        val ch = line.charAt(idx)
+                        if (ch.isNull || ch.isSoftHyphen) continue
+                        sb.append(line.cellTextAt(idx))
+                    }
                 }
 
                 if (lineNum != bottom) {
@@ -111,20 +112,21 @@ open class SelectionModelImpl(private val terminal: Terminal) : SelectionModel {
             val iterator = getChars(start, end)
             while (iterator.hasNext()) {
                 val line = iterator.next()
-                val chars = line.chars()
-                if (chars.isEmpty() || chars.first().first.isNull) {
+                val lineLen = line.size()
+                if (lineLen == 0 || line.charAt(0).isNull) {
                     // fix https://github.com/TermoraDev/termora/issues/1473
                     sb.appendLine()
                     continue
                 }
 
-                for (e in chars) {
-                    if (e.first.isSoftHyphen) {
+                for (idx in 0 until lineLen) {
+                    val ch = line.charAt(idx)
+                    if (ch.isSoftHyphen) {
                         continue
-                    } else if (e.first.isNull) {
+                    } else if (ch.isNull) {
                         break
                     }
-                    sb.append(e.first)
+                    sb.append(line.cellTextAt(idx))
                 }
 
                 if (line.wrapped) {
@@ -166,25 +168,18 @@ open class SelectionModelImpl(private val terminal: Terminal) : SelectionModel {
                     startPosition.y -> {
                         val endCols = if (startPosition.y == endPosition.y) endPosition.x else cols
                         val offset = startPosition.x - 1
-                        val chars = current.chars()
-                        val count = chars.size
-                        TerminalLine(
-                            chars.subList(
-                                offset,
-                                min(endCols, count)
-                            )
-                        ).apply {
+                        val count = current.size()
+                        current.slice(offset, min(endCols, count)).apply {
                             wrapped = hasNext() && current.wrapped
                         }
                     }
 
                     endPosition.y -> {
-                        val chars = current.chars()
-                        val count = chars.size
+                        val count = current.size()
                         if (endPosition.x == count) {
                             current
                         } else {
-                            TerminalLine(chars.subList(0, min(endPosition.x, count)))
+                            current.slice(0, min(endPosition.x, count))
                         }
                     }
 

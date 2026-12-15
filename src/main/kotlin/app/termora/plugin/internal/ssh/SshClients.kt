@@ -90,6 +90,14 @@ object SshClients {
     private val hostManager get() = HostManager.Companion.getInstance()
     private val log by lazy { LoggerFactory.getLogger(SshClients::class.java) }
 
+    internal fun buildShellEnvironment(ptyType: String, host: Host): MutableMap<String, String> {
+        val env = mutableMapOf<String, String>()
+        env["TERM"] = ptyType
+        env["COLORTERM"] = "truecolor"
+        env.putAll(host.options.envs())
+        return env
+    }
+
     /**
      * 打开一个 Shell
      */
@@ -106,9 +114,7 @@ object SshClients {
         configuration.ptyLines = size.rows
         configuration.ptyType = "xterm-256color"
 
-        val env = mutableMapOf<String, String>()
-        env["TERM"] = configuration.ptyType
-        env.putAll(host.options.envs())
+        val env = buildShellEnvironment(configuration.ptyType, host)
 
         val channel = session.createShellChannel(configuration, env)
         channel.isAgentForwarding = host.options.extras["forwardAgent"]?.toBoolean() == true

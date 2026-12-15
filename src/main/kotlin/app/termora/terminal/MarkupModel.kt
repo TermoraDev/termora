@@ -1,6 +1,5 @@
 package app.termora.terminal
 
-
 data class HighlighterRange(val start: Position, val end: Position) {
     fun has(pos: Position, cols: Int): Boolean {
         return SelectionModelImpl.isPointInsideArea(start, pos, pos.x, pos.y, cols)
@@ -93,7 +92,8 @@ class HyperlinkHighlighter(
         return textStyle.copy(
             foreground = getTerminal().getTerminalModel().getColorPalette()
                 .getColor(TerminalColor.Basic.HYPERLINK),
-            underline = true
+            underline = true,
+            fgRgb = false,
         )
     }
 
@@ -133,6 +133,11 @@ interface MarkupModel {
      * 获取符合的
      */
     fun getHighlighters(position: Position): List<Highlighter>
+
+    /**
+     * 获取指定行上的所有标记（row 从 1 开始）
+     */
+    fun getHighlightersInLine(row: Int): List<Highlighter> = emptyList()
 
     /**
      * 获取终端

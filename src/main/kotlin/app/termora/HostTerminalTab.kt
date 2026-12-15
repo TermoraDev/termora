@@ -3,10 +3,10 @@ package app.termora
 import app.termora.actions.AnActionEvent
 import app.termora.actions.DataProvider
 import app.termora.actions.DataProviders
-import app.termora.terminal.ControlCharacters
 import app.termora.terminal.DataKey
 import app.termora.terminal.DataListener
 import app.termora.terminal.Terminal
+import app.termora.terminal.clearScreenAndHistory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -33,10 +33,7 @@ abstract class HostTerminalTab(
     protected val terminalModel get() = terminal.getTerminalModel()
 
 
-    /*    visualTerminal    */
-    protected fun Terminal.clearScreen() {
-        this.write("${ControlCharacters.ESC}[3J")
-    }
+    protected fun Terminal.clearScreen() = clearScreenAndHistory()
 
     init {
         terminal.getTerminalModel().setData(Host, host)

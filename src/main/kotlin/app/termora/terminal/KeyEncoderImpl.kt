@@ -28,8 +28,31 @@ open class KeyEncoderImpl(private val terminal: Terminal) : KeyEncoder, DataList
 
         configureLeftRight()
 
-        // Ctrl + C: 0x7F ASCII Delete
+        // Backspace & common Ctrl/Alt combinations
         putCode(TerminalKeyEvent(keyCode = KeyEvent.VK_BACK_SPACE), String(byteArrayOf(0x7F)))
+        putCode(
+            TerminalKeyEvent(keyCode = KeyEvent.VK_BACK_SPACE, modifiers = TerminalEvent.CTRL_MASK),
+            "\u0008"
+        )
+        putCode(
+            TerminalKeyEvent(
+                keyCode = KeyEvent.VK_BACK_SPACE,
+                modifiers = TerminalEvent.CTRL_MASK or TerminalEvent.ALT_MASK
+            ),
+            "${ControlCharacters.ESC}\u0008"
+        )
+        putCode(
+            TerminalKeyEvent(keyCode = KeyEvent.VK_SPACE, modifiers = TerminalEvent.CTRL_MASK),
+            "\u0000"
+        )
+        putCode(
+            TerminalKeyEvent(keyCode = KeyEvent.VK_ENTER, modifiers = TerminalEvent.CTRL_MASK),
+            "\n"
+        )
+        putCode(
+            TerminalKeyEvent(keyCode = KeyEvent.VK_ENTER, modifiers = TerminalEvent.ALT_MASK),
+            "${ControlCharacters.ESC}\r"
+        )
 
         // Shift + Tab -> CBT (Cursor Backward Tabulation)
         putCode(
@@ -85,6 +108,16 @@ open class KeyEncoderImpl(private val terminal: Terminal) : KeyEncoder, DataList
     }
 
     override fun encode(event: TerminalKeyEvent): String {
+        val kittyFlags = terminal.getTerminalModel().getData(DataKey.KittyKeyboardFlags, 0)
+        if ((kittyFlags and 1) != 0) {
+            encodeKitty(event)?.let { return it }
+        } else {
+            val modifyOtherKeys = terminal.getTerminalModel().getData(DataKey.ModifyOtherKeys, 0)
+            if (modifyOtherKeys >= 1) {
+                encodeModifyOtherKeys(event, modifyOtherKeys)?.let { return it }
+            }
+        }
+
         if (mapping.containsKey(event)) {
             return mapping.getValue(event)
         }
@@ -109,6 +142,137 @@ open class KeyEncoderImpl(private val terminal: Terminal) : KeyEncoder, DataList
         return String(bytes)
     }
 
+    private fun effectiveModifiers(modifiers: Int): Int {
+        return modifiers and (TerminalEvent.SHIFT_MASK or TerminalEvent.ALT_MASK or TerminalEvent.CTRL_MASK or TerminalEvent.META_MASK)
+    }
+
+    private fun resolveAsciiKeyCodePoint(event: TerminalKeyEvent, uppercaseLetters: Boolean): Int? {
+        val kc = event.keyCode
+        if (kc in KeyEvent.VK_A..KeyEvent.VK_Z) {
+            val offset = kc - KeyEvent.VK_A
+            return if (uppercaseLetters) 'A'.code + offset else 'a'.code + offset
+        }
+        if (kc in KeyEvent.VK_0..KeyEvent.VK_9) {
+            return kc
+        }
+        val mapped = when (kc) {
+            KeyEvent.VK_MINUS -> '-'.code
+            KeyEvent.VK_EQUALS -> '='.code
+            KeyEvent.VK_OPEN_BRACKET -> '['.code
+            KeyEvent.VK_BACK_SLASH -> '\\'.code
+            KeyEvent.VK_CLOSE_BRACKET -> ']'.code
+            KeyEvent.VK_SEMICOLON -> ';'.code
+            KeyEvent.VK_QUOTE -> '\''.code
+            KeyEvent.VK_COMMA -> ','.code
+            KeyEvent.VK_PERIOD -> '.'.code
+            KeyEvent.VK_SLASH -> '/'.code
+            KeyEvent.VK_BACK_QUOTE -> '`'.code
+            KeyEvent.VK_SPACE -> ' '.code
+            else -> -1
+        }
+        if (mapped >= 0) return mapped
+        val ch = event.keyChar
+        if (ch.code in 0x20..0x7E) {
+            return if (uppercaseLetters) ch.code else Character.toLowerCase(ch).code
+        }
+        return null
+    }
+
+    private fun encodeKitty(event: TerminalKeyEvent): String? {
+        if ((event.modifiers and TerminalEvent.ALT_GRAPH_MASK) != 0) {
+            return null
+        }
+        val effMods = effectiveModifiers(event.modifiers)
+        val modCode = modifiersToCode(effMods)
+
+        when (event.keyCode) {
+            KeyEvent.VK_ESCAPE -> {
+                return if (modCode > 0) "${ControlCharacters.ESC}[27;${modCode}u" else "${ControlCharacters.ESC}[27u"
+            }
+
+            KeyEvent.VK_ENTER -> {
+                if (modCode > 0) return "${ControlCharacters.ESC}[13;${modCode}u"
+            }
+
+            KeyEvent.VK_TAB -> {
+                if (modCode > 0) return "${ControlCharacters.ESC}[9;${modCode}u"
+            }
+
+            KeyEvent.VK_BACK_SPACE -> {
+                if (modCode > 0) return "${ControlCharacters.ESC}[127;${modCode}u"
+            }
+
+            KeyEvent.VK_SPACE -> {
+                if ((effMods and (TerminalEvent.CTRL_MASK or TerminalEvent.ALT_MASK or TerminalEvent.META_MASK)) != 0) {
+                    return "${ControlCharacters.ESC}[32;${modCode}u"
+                }
+            }
+
+            else -> {
+                if (isCursorKey(event.keyCode) || isFunctionKey(event.keyCode)) {
+                    val base = mapping[TerminalKeyEvent(event.keyCode, 0)] ?: return null
+                    return String(getCodeWithModifiers(base.toByteArray(), effMods))
+                }
+                if ((effMods and (TerminalEvent.CTRL_MASK or TerminalEvent.ALT_MASK or TerminalEvent.META_MASK)) != 0) {
+                    val cp = resolveAsciiKeyCodePoint(event, uppercaseLetters = false) ?: return null
+                    return "${ControlCharacters.ESC}[${cp};${modCode}u"
+                }
+            }
+        }
+        return null
+    }
+
+    private fun encodeModifyOtherKeys(event: TerminalKeyEvent, level: Int): String? {
+        if ((event.modifiers and TerminalEvent.ALT_GRAPH_MASK) != 0) {
+            return null
+        }
+        val effMods = effectiveModifiers(event.modifiers)
+        val modCode = modifiersToCode(effMods)
+        if (modCode == 0) return null
+
+        return when (event.keyCode) {
+            KeyEvent.VK_ENTER -> "${ControlCharacters.ESC}[27;${modCode};13~"
+            KeyEvent.VK_TAB -> {
+                if (effMods == TerminalEvent.SHIFT_MASK) "${ControlCharacters.ESC}[Z"
+                else "${ControlCharacters.ESC}[27;${modCode};9~"
+            }
+
+            KeyEvent.VK_BACK_SPACE -> "${ControlCharacters.ESC}[27;${modCode};127~"
+            KeyEvent.VK_ESCAPE -> "${ControlCharacters.ESC}[27;${modCode};27~"
+            KeyEvent.VK_SPACE -> {
+                val hasNonShift = (effMods and TerminalEvent.SHIFT_MASK.inv()) != 0
+                if (hasNonShift || level >= 2) "${ControlCharacters.ESC}[27;${modCode};32~" else null
+            }
+
+            else -> {
+                if (isCursorKey(event.keyCode) || isFunctionKey(event.keyCode)) return null
+                val hasCtrlOrAltOrMeta =
+                    (effMods and (TerminalEvent.CTRL_MASK or TerminalEvent.ALT_MASK or TerminalEvent.META_MASK)) != 0
+                if (!hasCtrlOrAltOrMeta) return null
+                val shift = (effMods and TerminalEvent.SHIFT_MASK) != 0
+                val cp = resolveAsciiKeyCodePoint(event, uppercaseLetters = shift) ?: return null
+                if (level >= 2) {
+                    return "${ControlCharacters.ESC}[27;${modCode};${cp}~"
+                }
+                // level 1 仅编码传统 C0/ESC 无法唯一区分的组合（如带 Shift 或非字母 Ctrl 键）
+                val ctrlOnly = effMods == TerminalEvent.CTRL_MASK
+                val altOnly = effMods == TerminalEvent.ALT_MASK
+                if (altOnly) return null
+                if (ctrlOnly) {
+                    val kc = event.keyCode
+                    val hasLegacyCtrl = kc in KeyEvent.VK_A..KeyEvent.VK_Z ||
+                        kc == KeyEvent.VK_OPEN_BRACKET ||
+                        kc == KeyEvent.VK_BACK_SLASH ||
+                        kc == KeyEvent.VK_CLOSE_BRACKET ||
+                        kc == KeyEvent.VK_MINUS ||
+                        kc == KeyEvent.VK_6
+                    if (hasLegacyCtrl) return null
+                }
+                "${ControlCharacters.ESC}[27;${modCode};${cp}~"
+            }
+        }
+    }
+
     private fun makeCode(vararg bytesAsInt: Int): ByteArray {
         val bytes = ByteArray(bytesAsInt.size)
         for ((i, byteAsInt) in bytesAsInt.withIndex()) {
@@ -118,7 +282,7 @@ open class KeyEncoderImpl(private val terminal: Terminal) : KeyEncoder, DataList
     }
 
     private fun alwaysSendEsc(key: Int): Boolean {
-        return isCursorKey(key) || key == '\b'.code
+        return key == KeyEvent.VK_BACK_SPACE || key == KeyEvent.VK_ENTER
     }
 
     override fun getTerminal(): Terminal {

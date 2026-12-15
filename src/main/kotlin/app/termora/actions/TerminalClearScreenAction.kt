@@ -1,6 +1,7 @@
 package app.termora.actions
 
 import app.termora.I18n
+import app.termora.terminal.clearScreenAndHistory
 
 class TerminalClearScreenAction : AnAction() {
     companion object {
@@ -14,7 +15,7 @@ class TerminalClearScreenAction : AnAction() {
 
     override fun actionPerformed(evt: AnActionEvent) {
         val terminal = evt.getData(DataProviders.Terminal) ?: return
-        terminal.getDocument().eraseInDisplay(3)
+        terminal.clearScreenAndHistory()
         evt.consume()
     }
 

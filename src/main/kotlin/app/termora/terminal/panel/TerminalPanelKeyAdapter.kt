@@ -35,7 +35,7 @@ class TerminalPanelKeyAdapter(
         }
 
         terminal.getSelectionModel().clearSelection()
-        writer.write(TerminalWriter.WriteRequest.fromBytes("${e.keyChar}".toByteArray(writer.getCharset())))
+        writer.write(TerminalWriter.WriteRequest.fromKeyboard("${e.keyChar}".toByteArray(writer.getCharset())))
         terminal.getScrollingModel().scrollTo(Int.MAX_VALUE)
 
     }
@@ -80,16 +80,27 @@ class TerminalPanelKeyAdapter(
             }
         }
 
+        // https://github.com/TermoraDev/termora/issues/52
+        if (SystemInfo.isWindows && e.keyCode == KeyEvent.VK_TAB && isCtrlPressedOnly(e)) {
+            return
+        }
+
+        // 如果命中了全局快捷键，那么不交由 KeyEncoder/Kitty/modifyOtherKeys 处理
+        val copyShortcutWithoutSelection =
+            keymapActions.contains(TerminalCopyAction.COPY) && terminal.getSelectionModel().hasSelection().not()
+        if (keyStroke.modifiers != 0 && keymapActions.isNotEmpty() && !copyShortcutWithoutSelection) {
+            return
+        }
+
+        // 按按键事件识别 Ctrl+C，而不是比对 0x03：Kitty/modifyOtherKeys 下它会被编码成 CSI 序列
+        val interrupt = isInterruptKey(e)
         val encode = terminal.getKeyEncoder().encode(AWTTerminalKeyEvent(e))
         if (encode.isNotEmpty()) {
-            writer.write(TerminalWriter.WriteRequest.fromBytes(encode.toByteArray(writer.getCharset())))
+            terminal.getSelectionModel().clearSelection()
+            writer.write(TerminalWriter.WriteRequest.fromKeyboard(encode.toByteArray(writer.getCharset()), interrupt))
             // scroll to bottom
             terminal.getScrollingModel().scrollTo(Int.MAX_VALUE)
             e.consume()
-        }
-
-        // https://github.com/TermoraDev/termora/issues/52
-        if (SystemInfo.isWindows && e.keyCode == KeyEvent.VK_TAB && isCtrlPressedOnly(e)) {
             return
         }
 
@@ -98,31 +109,28 @@ class TerminalPanelKeyAdapter(
         // https://github.com/TermoraDev/termora/issues/331
         if (isAltPressedOnly(e) && Character.isDefined(e.keyChar) && modifier == AltKeyModifier.CharactersPrecededByESC) {
             val c = String(charArrayOf(ASCII_ESC, simpleMapKeyCodeToChar(e)))
-            writer.write(TerminalWriter.WriteRequest.fromBytes(c.toByteArray(writer.getCharset())))
+            writer.write(TerminalWriter.WriteRequest.fromKeyboard(c.toByteArray(writer.getCharset())))
             // scroll to bottom
             terminal.getScrollingModel().scrollTo(Int.MAX_VALUE)
             e.consume()
             return
         }
 
-        // 如果命中了全局快捷键，那么不处理
-        val copyShortcutWithoutSelection =
-            keymapActions.contains(TerminalCopyAction.COPY) && terminal.getSelectionModel().hasSelection().not()
-        if (keyStroke.modifiers != 0 && keymapActions.isNotEmpty() && !copyShortcutWithoutSelection) {
-            return
-        }
-
         val keyChar = mapKeyChar(e)
         if (Character.isISOControl(keyChar)) {
             terminal.getSelectionModel().clearSelection()
-            // 如果不为空表示已经发送过了，所以这里为空的时候再发送
-            if (encode.isEmpty()) {
-                writer.write(TerminalWriter.WriteRequest.fromBytes("$keyChar".toByteArray(writer.getCharset())))
-                e.consume()
-            }
+            writer.write(TerminalWriter.WriteRequest.fromKeyboard("$keyChar".toByteArray(writer.getCharset()), interrupt))
+            e.consume()
             terminal.getScrollingModel().scrollTo(Int.MAX_VALUE)
         }
 
+    }
+
+    /** 仅 Ctrl+C（不含 Shift/Alt/Meta/AltGr），用于中止进行中的大段粘贴 */
+    private fun isInterruptKey(e: KeyEvent): Boolean {
+        val mask = KeyEvent.CTRL_DOWN_MASK or KeyEvent.SHIFT_DOWN_MASK or KeyEvent.ALT_DOWN_MASK or
+                KeyEvent.META_DOWN_MASK or KeyEvent.ALT_GRAPH_DOWN_MASK
+        return e.keyCode == KeyEvent.VK_C && (e.modifiersEx and mask) == KeyEvent.CTRL_DOWN_MASK
     }
 
     private fun mapKeyChar(e: KeyEvent): Char {

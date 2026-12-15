@@ -1,5 +1,6 @@
 package app.termora.terminal
 
+import java.util.Arrays
 import kotlin.math.max
 
 class TTextStyleArrayList {
@@ -10,6 +11,13 @@ class TTextStyleArrayList {
     fun add(value: Long) {
         ensureCapacity(pos + 1)
         data[pos++] = value
+    }
+
+    fun fill(count: Int, value: Long) {
+        if (count <= 0) return
+        ensureCapacity(pos + count)
+        Arrays.fill(data, pos, pos + count, value)
+        pos += count
     }
 
     fun add(value: TextStyle) {

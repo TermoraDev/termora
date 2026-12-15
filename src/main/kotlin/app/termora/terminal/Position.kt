@@ -23,7 +23,7 @@ data class Position(
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
-        if (other !is Position) return true
+        if (other !is Position) return false
         if (x != other.x) return false
         if (y != other.y) return false
 
@@ -38,4 +38,3 @@ data class Position(
 
 
 }
-

@@ -3,7 +3,6 @@ package app.termora.terminal
 import org.slf4j.LoggerFactory
 import kotlin.math.max
 
-
 open class CursorModelImpl(private val terminal: Terminal) : CursorModel {
 
 
@@ -14,31 +13,15 @@ open class CursorModelImpl(private val terminal: Terminal) : CursorModel {
 
     private var position = Position(x = 1, y = 1)
 
-    companion object {
-        private val log = LoggerFactory.getLogger(CursorModelImpl::class.java)
-    }
-
-
-    override fun getTerminal(): Terminal {
-        return terminal
-    }
-
-    override fun getPosition(): Position {
-        return if (terminal.getTerminalModel().isAlternateScreenBuffer())
-            getAlternateScreenBufferCursorModel().getPosition()
-        else
-            getNonAlternateScreenBufferCursorModel().getPosition()
-    }
-
-    override fun getAlternateScreenBufferCursorModel(): CursorModel {
-
-        return object : CursorModelImpl(terminal) {
+    private val alternateModel: CursorModel by lazy {
+        object : CursorModelImpl(terminal) {
             override fun getPosition(): Position {
                 return screenPosition
             }
 
             override fun move(row: Int, col: Int) {
-                screenPosition = Position(x = col, y = row)
+                terminal.getDocument().getScreenTerminalLineBuffer().pendingWrap = false
+                screenPosition = Position(x = max(col, 1), y = max(row, 1))
             }
 
             override fun getAlternateScreenBufferCursorModel(): CursorModel {
@@ -51,14 +34,15 @@ open class CursorModelImpl(private val terminal: Terminal) : CursorModel {
         }
     }
 
-    override fun getNonAlternateScreenBufferCursorModel(): CursorModel {
-        return object : CursorModelImpl(terminal) {
+    private val nonAlternateModel: CursorModel by lazy {
+        object : CursorModelImpl(terminal) {
             override fun getPosition(): Position {
                 return position
             }
 
             override fun move(row: Int, col: Int) {
-                position = Position(x = col, y = row)
+                terminal.getDocument().getTerminalLineBuffer().pendingWrap = false
+                position = Position(x = max(col, 1), y = max(row, 1))
             }
 
             override fun getAlternateScreenBufferCursorModel(): CursorModel {
@@ -69,6 +53,27 @@ open class CursorModelImpl(private val terminal: Terminal) : CursorModel {
                 return this
             }
         }
+    }
+
+    companion object {
+        private val log = LoggerFactory.getLogger(CursorModelImpl::class.java)
+    }
+
+
+    override fun getTerminal(): Terminal {
+        return terminal
+    }
+
+    override fun getPosition(): Position {
+        return if (terminal.getTerminalModel().isAlternateScreenBuffer()) screenPosition else position
+    }
+
+    override fun getAlternateScreenBufferCursorModel(): CursorModel {
+        return alternateModel
+    }
+
+    override fun getNonAlternateScreenBufferCursorModel(): CursorModel {
+        return nonAlternateModel
     }
 
     override fun move(move: CursorMove) {
@@ -85,7 +90,8 @@ open class CursorModelImpl(private val terminal: Terminal) : CursorModel {
         var position = getPosition()
         position = when (move) {
             CursorMove.RowHome -> {
-                position.copy(x = 1)
+                val left = getTerminal().getTerminalModel().getHorizontalMargin().left
+                position.copy(x = if (position.x < left) 1 else left)
             }
 
             CursorMove.RowEnd -> {
@@ -116,8 +122,10 @@ open class CursorModelImpl(private val terminal: Terminal) : CursorModel {
         val newRow = max(row, 1)
         val newCol = max(col, 1)
 
+        val document = terminal.getDocument()
         if (terminal.getTerminalModel().isAlternateScreenBuffer()) {
-            getAlternateScreenBufferCursorModel().move(row = newRow, col = newCol)
+            document.getScreenTerminalLineBuffer().pendingWrap = false
+            screenPosition = Position(x = newCol, y = newRow)
             if (log.isTraceEnabled) {
                 log.trace(
                     "[Alternate Screen Buffer] Move Caret row:$newRow col:$newCol. Max col: ${
@@ -127,8 +135,9 @@ open class CursorModelImpl(private val terminal: Terminal) : CursorModel {
             }
 
         } else {
-            val old = getNonAlternateScreenBufferCursorModel().getPosition()
-            getNonAlternateScreenBufferCursorModel().move(row = newRow, col = newCol)
+            document.getTerminalLineBuffer().pendingWrap = false
+            val old = position
+            position = Position(x = newCol, y = newRow)
             if (log.isTraceEnabled) {
                 log.trace(
                     "Move Caret old row:${old.y} col:${old.x} , row:$newRow col:$newCol. Max col: ${

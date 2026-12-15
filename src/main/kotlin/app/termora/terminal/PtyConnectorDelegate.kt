@@ -15,6 +15,10 @@ open class PtyConnectorDelegate(
         ptyConnector?.write(buffer, offset, len)
     }
 
+    internal open fun writePaste(paste: TerminalPaste) {
+        ptyConnector?.submitPaste(paste)
+    }
+
     override fun resize(rows: Int, cols: Int) {
         ptyConnector?.resize(rows, cols)
     }

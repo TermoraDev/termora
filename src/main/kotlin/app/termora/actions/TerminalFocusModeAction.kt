@@ -4,6 +4,7 @@ import app.termora.ApplicationScope
 import app.termora.EnableManager
 import app.termora.I18n
 import app.termora.Icons
+import app.termora.TerminalPanelFactory
 import org.slf4j.LoggerFactory
 
 class TerminalFocusModeAction private constructor() : AnAction(
@@ -32,6 +33,7 @@ class TerminalFocusModeAction private constructor() : AnAction(
 
     override fun actionPerformed(evt: AnActionEvent) {
         enableManager.setFlag("Terminal.FocusMode", isSelected)
+        TerminalPanelFactory.getInstance().repaintAll()
     }
 
 }

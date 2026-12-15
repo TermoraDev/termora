@@ -1,6 +1,5 @@
 package app.termora.terminal
 
-
 interface ControlCharacters {
     companion object {
 
@@ -58,9 +57,29 @@ interface ControlCharacters {
         const val TAB = 0x09.toChar()
 
         /**
+         * Cancel / Substitute (CAN/SUB, abort control string)
+         */
+        const val CAN = 0x18.toChar()
+        const val SUB = 0x1A.toChar()
+
+        // C1 (8-bit) control characters (ECMA-48 / xterm)
+        const val IND = 0x84.toChar()
+        const val NEL = 0x85.toChar()
+        const val HTS = 0x88.toChar()
+        const val RI = 0x8D.toChar()
+        const val SS2 = 0x8E.toChar()
+        const val SS3 = 0x8F.toChar()
+        const val DCS = 0x90.toChar()
+        const val SOS = 0x98.toChar()
+        const val CSI = 0x9B.toChar()
+
+        /**
          * \
          */
         const val ST = 0x9c.toChar()
+        const val OSC = 0x9D.toChar()
+        const val PM = 0x9E.toChar()
+        const val APC = 0x9F.toChar()
 
 
         const val ESC = 0x1B.toChar()

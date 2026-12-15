@@ -4,6 +4,7 @@ import app.termora.FileChooser
 import app.termora.I18n
 import app.termora.terminal.ControlCharacters
 import app.termora.terminal.PtyConnectorDelegate
+import app.termora.terminal.PtyInputSuspended
 import app.termora.terminal.StreamPtyConnector
 import app.termora.terminal.Terminal
 import app.termora.terminal.panel.TerminalPanel
@@ -42,6 +43,26 @@ class ZModemPtyConnectorAdaptor(
 
     companion object {
         private val log = LoggerFactory.getLogger(ZModemPtyConnectorAdaptor::class.java)
+
+        internal fun indexOf(a: CharArray, length: Int, b: CharArray): Int {
+            if (length < b.size || b.isEmpty()) {
+                return -1
+            }
+            val limit = length - b.size
+            for (i in 0..limit) {
+                var matched = true
+                for (j in b.indices) {
+                    if (a[i + j] != b[j]) {
+                        matched = false
+                        break
+                    }
+                }
+                if (matched) {
+                    return i
+                }
+            }
+            return -1
+        }
     }
 
     private val prefix = charArrayOf(
@@ -64,7 +85,7 @@ class ZModemPtyConnectorAdaptor(
             return i
         }
 
-        val e = indexOf(Arrays.copyOfRange(buffer, 0, i), prefix)
+        val e = indexOf(buffer, i, prefix)
         if (e == -1) {
             return i
         }
@@ -84,25 +105,15 @@ class ZModemPtyConnectorAdaptor(
         return e
     }
 
-    private fun indexOf(a: CharArray, b: CharArray): Int {
-        if (a.size < b.size) {
-            return -1
-        }
-        for (i in 0..a.size - b.size) {
-            val range = Arrays.copyOfRange(a, i, i + b.size)
-            if (range.contentEquals(b)) {
-                return i
-            }
-        }
-        return -1
-    }
-
     override fun write(buffer: ByteArray, offset: Int, len: Int) {
         if (zmodem != null) {
-            if (buffer[offset] == 0x03.toByte()) {
+            if (len > 0 && buffer[offset] == 0x03.toByte()) {
                 zmodem?.cancel()
+                return
             }
-            return
+            // 传输期间不接受普通输入。抛出 PtyInputSuspended：普通输入照旧被丢弃，
+            // 后台大段粘贴则据此立即中止并提示，而不是把剩余分块默默丢掉或混入 ZModem 数据流
+            throw PtyInputSuspended()
         }
         return pty.write(buffer, offset, len)
     }

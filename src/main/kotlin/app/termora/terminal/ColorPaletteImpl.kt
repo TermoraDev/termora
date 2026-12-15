@@ -2,6 +2,7 @@ package app.termora.terminal
 
 import app.termora.ApplicationScope
 import java.awt.Color
+import java.util.concurrent.atomic.AtomicLong
 
 interface ColorTheme {
 
@@ -49,9 +50,31 @@ open class DefaultColorTheme : ColorTheme {
     }
 }
 
+private val ANSI_COLORS = arrayOf(
+    TerminalColor.Normal.BLACK,
+    TerminalColor.Normal.RED,
+    TerminalColor.Normal.GREEN,
+    TerminalColor.Normal.YELLOW,
+    TerminalColor.Normal.BLUE,
+    TerminalColor.Normal.MAGENTA,
+    TerminalColor.Normal.CYAN,
+    TerminalColor.Normal.WHITE,
+    TerminalColor.Bright.BLACK,
+    TerminalColor.Bright.RED,
+    TerminalColor.Bright.GREEN,
+    TerminalColor.Bright.YELLOW,
+    TerminalColor.Bright.BLUE,
+    TerminalColor.Bright.MAGENTA,
+    TerminalColor.Bright.CYAN,
+    TerminalColor.Bright.WHITE,
+)
+
 open class ColorPaletteImpl(private val terminal: Terminal) : ColorPalette {
     private val xterm256Colors = Array(240, init = { 0 })
     private val theme by lazy { DefaultColorTheme() }
+    private val dynamicBasicColors = HashMap<TerminalColor, Int>()
+    private val dynamicPaletteColors = IntArray(256) { -1 }
+    private val paletteRevision = AtomicLong(0L)
 
     init {
         for (r in 0 until 6) {
@@ -78,6 +101,7 @@ open class ColorPaletteImpl(private val terminal: Terminal) : ColorPalette {
     }
 
     override fun getColor(color: TerminalColor): Int {
+        dynamicBasicColors[color]?.let { return it }
         return getTheme().getColor(color)
     }
 
@@ -116,8 +140,94 @@ open class ColorPaletteImpl(private val terminal: Terminal) : ColorPalette {
 
 
     override fun getXTerm256Color(index: Int): Int {
+        val paletteIdx = index - 1
+        if (paletteIdx in 0..255) {
+            val dynamic = dynamicPaletteColors[paletteIdx]
+            if (dynamic >= 0) return dynamic
+        }
         if (index <= 16) return getColor(index)
         return xterm256Colors.getOrElse(index - 17) { getColor(TerminalColor.Normal.WHITE) }
+    }
+
+    override fun getPaletteColor(index: Int): Int {
+        if (index !in 0..255) return Int.MAX_VALUE
+        val dynamic = dynamicPaletteColors[index]
+        if (dynamic >= 0) return dynamic
+        return if (index < ANSI_COLORS.size) {
+            getColor(ANSI_COLORS[index])
+        } else {
+            xterm256Colors[index - 16]
+        }
+    }
+
+    override fun setPaletteColor(index: Int, rgb: Int) {
+        if (index !in 0..255) return
+        val clean = rgb and 0xFFFFFF
+        dynamicPaletteColors[index] = clean
+        if (index < ANSI_COLORS.size) {
+            dynamicBasicColors[ANSI_COLORS[index]] = clean
+        }
+        notifyPaletteChanged()
+    }
+
+    override fun resetPaletteColor(index: Int) {
+        if (index !in 0..255) return
+        var changed = dynamicPaletteColors[index] != -1
+        dynamicPaletteColors[index] = -1
+        if (index < ANSI_COLORS.size && dynamicBasicColors.remove(ANSI_COLORS[index]) != null) {
+            changed = true
+        }
+        if (changed) notifyPaletteChanged()
+    }
+
+    override fun resetAllPaletteColors() {
+        var changed = false
+        for (i in dynamicPaletteColors.indices) {
+            if (dynamicPaletteColors[i] != -1) {
+                dynamicPaletteColors[i] = -1
+                changed = true
+            }
+            if (i < ANSI_COLORS.size && dynamicBasicColors.remove(ANSI_COLORS[i]) != null) {
+                changed = true
+            }
+        }
+        if (changed) notifyPaletteChanged()
+    }
+
+    override fun setDynamicColor(color: TerminalColor, rgb: Int) {
+        val clean = rgb and 0xFFFFFF
+        dynamicBasicColors[color] = clean
+        val ansiIdx = ANSI_COLORS.indexOf(color)
+        if (ansiIdx >= 0) {
+            dynamicPaletteColors[ansiIdx] = clean
+        }
+        notifyPaletteChanged()
+    }
+
+    override fun resetDynamicColor(color: TerminalColor) {
+        var changed = dynamicBasicColors.remove(color) != null
+        val ansiIdx = ANSI_COLORS.indexOf(color)
+        if (ansiIdx >= 0 && dynamicPaletteColors[ansiIdx] != -1) {
+            dynamicPaletteColors[ansiIdx] = -1
+            changed = true
+        }
+        if (changed) notifyPaletteChanged()
+    }
+
+    override fun resetAllDynamicColors() {
+        var changed = dynamicBasicColors.isNotEmpty()
+        dynamicBasicColors.clear()
+        for (i in dynamicPaletteColors.indices) {
+            if (dynamicPaletteColors[i] != -1) {
+                dynamicPaletteColors[i] = -1
+                changed = true
+            }
+        }
+        if (changed) notifyPaletteChanged()
+    }
+
+    private fun notifyPaletteChanged() {
+        terminal.getTerminalModel().setData(DataKey.PaletteChanged, paletteRevision.incrementAndGet())
     }
 
 }

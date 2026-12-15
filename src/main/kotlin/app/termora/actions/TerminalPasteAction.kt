@@ -24,7 +24,7 @@ class TerminalPasteAction : AnAction() {
             if (text is String) {
                 terminalPanel.paste(text)
                 if (log.isTraceEnabled) {
-                    log.info("Paste {}", text)
+                    log.trace("Paste {} characters", text.length)
                 }
             }
         }

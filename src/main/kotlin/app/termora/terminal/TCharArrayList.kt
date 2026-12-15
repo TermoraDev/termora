@@ -1,5 +1,6 @@
 package app.termora.terminal
 
+import java.util.Arrays
 import kotlin.math.max
 
 class TCharArrayList {
@@ -10,6 +11,13 @@ class TCharArrayList {
     fun add(value: Char) {
         ensureCapacity(pos + 1)
         data[pos++] = value
+    }
+
+    fun fill(count: Int, value: Char) {
+        if (count <= 0) return
+        ensureCapacity(pos + count)
+        Arrays.fill(data, pos, pos + count, value)
+        pos += count
     }
 
     fun size(): Int {
@@ -68,5 +76,9 @@ class TCharArrayList {
             System.arraycopy(data, 0, tmp, 0, data.size)
             data = tmp
         }
+    }
+
+    fun toCharArray(): CharArray {
+        return data.copyOf(pos)
     }
 }

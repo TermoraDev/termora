@@ -11,12 +11,15 @@ internal class TextProcessor(private val terminal: Terminal, private val reader:
         ControlCharacters.FF, ControlCharacters.VT, ControlCharacters.BS, ControlCharacters.TAB
     )
     private val graphicCharacterSet get() = terminal.getTerminalModel().getData(DataKey.GraphicCharacterSet)
-    private val insertMode get() = terminal.getTerminalModel().getData(DataKey.InsertMode, false)
+
+    private fun isControlBreak(ch: Char?): Boolean {
+        return ch == null || terminals.contains(ch) || ch.code in 0x80..0x9F || ch == '\u0000'
+    }
 
     override fun process(ch: Char): ProcessorState {
 
         // ignore
-        if (ch.isNull) {
+        if (ch.isNull || ch.code in 0x80..0x9F) {
             return TerminalState.READY
         }
 
@@ -25,7 +28,7 @@ internal class TextProcessor(private val terminal: Terminal, private val reader:
 
 
         // 如果没有数据了， 或者下一个已经确定不是字符，那么处理
-        if (reader.isEmpty() || terminals.contains(reader.peek()) || insertMode) {
+        if (reader.isEmpty() || isControlBreak(reader.peek())) {
             // 将文本写入文档
             process()
             return TerminalState.READY
