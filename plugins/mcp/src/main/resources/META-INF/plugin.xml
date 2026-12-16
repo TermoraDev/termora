@@ -1,0 +1,23 @@
+<termora-plugin>
+
+    <id>mcp</id>
+
+    <name>MCP</name>
+
+    <version>${projectVersion}</version>
+
+    <entry>app.termora.plugins.mcp.McpPlugin</entry>
+
+    <termora-version since=">=${rootProjectVersion}" until=""/>
+
+
+    <descriptions>
+        <description>Expose hosts, terminals and SFTP to AI clients via the Model Context Protocol</description>
+        <description language="zh_CN">通过 MCP 协议将主机、终端与 SFTP 能力开放给 AI 客户端</description>
+        <description language="zh_TW">透過 MCP 協議將主機、終端與 SFTP 能力開放給 AI 用戶端</description>
+    </descriptions>
+
+    <vendor url="https://github.com/TermoraDev">TermoraDev</vendor>
+
+
+</termora-plugin>
